@@ -1,0 +1,40 @@
+# Blast Radius & Security Governance Rubric (Gate 2 Pre-Check)
+version: "1.0"
+description: "Rules and criteria for auditing git diffs, file drifts, and preventing credential leaks."
+
+audit_rules:
+  credential_leak_prevention:
+    name: "Zero Secret / Credential Leakage"
+    rules:
+      - id: "SEC-01"
+        pattern: "Private API Keys and Bearer Tokens"
+        regex_types: ["aws_secret", "stripe_key", "jwt_token", "github_token", "shopify_admin_access_token"]
+        action: "HARD_STOP_FAIL"
+      - id: "SEC-02"
+        pattern: "Hardcoded Passwords & Private Certificates"
+        regex_types: ["private_key_header", "db_password_assignment"]
+        action: "HARD_STOP_FAIL"
+
+  scope_containment:
+    name: "Scope Containment & Drift Gate"
+    rules:
+      - id: "SCP-01"
+        rule: "Undeclared File Modifications"
+        check: "All files in git status/diff must be declared in Section 3 of 02_analysis_and_estimation.md."
+        action: "TRIGGER_MID_FLIGHT_ESCALATION"
+      - id: "SCP-02"
+        rule: "Core & Shared File Mutation Boundary"
+        check: "Modifying layout/theme, checkout, core auth, or global database schemas requires explicit Gate 1 justification."
+        action: "MANDATORY_GATE_1_JUSTIFICATION"
+
+  code_hygiene:
+    name: "Pragmatic Code Hygiene & Cleanliness"
+    rules:
+      - id: "HYG-01"
+        rule: "Zero Fabricated Defaults"
+        check: "Never invent fake fallback text (e.g. 'N/A', 'Default Title') when backend attributes are missing."
+        action: "FAIL"
+      - id: "HYG-02"
+        rule: "Zero Lingering Debugging Logs"
+        check: "All console.log, dd(), var_dump(), and temporary print statements must be purged before completion."
+        action: "FAIL"

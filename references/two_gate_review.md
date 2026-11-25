@@ -1,0 +1,117 @@
+# Two-Gate Independent Review & Systematic Debugging Protocol
+
+This reference defines the specialized review checklists, subagent contracts, and systematic debugging procedures referenced by [`SKILL.md`](../SKILL.md).
+
+---
+
+## 1. Task Risk Profiling & Mid-Flight Escalation
+
+| Profile | Characteristics | Model / Effort | Verification Floor | Review Gates Required |
+| :--- | :--- | :--- | :--- | :--- |
+| **`FAST`** | Bounded copy/text edits, minor CSS/styling tweak, documentation, links, zero behavior or contract change. | Efficient / Low | Basic (<= 1 screen docs) | No Subagent Review (`N/A`) |
+| **`BUILD`** | Standard feature, straightforward UI component, bug fix with known root cause and interfaces. | General / Medium | Standard (focused blast radius for component/module, scoped cross-task check in immediate feature area) | Dev Self-Review Only (`N/A`) |
+| **`DEEP`** | Multi-module logic, unfamiliar cross-module behavior, architectural refactor, performance bottleneck, or unexplained failure. | Strong / High | Full (cross-task collision scan, caller audit) | **Gate 1 (Structured Machine Self-Audit; Subagent on-demand)** + **Gate 2 (Structured Machine Self-Audit; Subagent on-demand)** + **Systematic Debugging** |
+| **`CRITICAL`** | Payment, Checkout, Cart calculation, Auth, Destructive DB Migration, sensitive data, or modifying Core/Shared files (root layouts, shared middleware, global configs). | Strong / High or XHigh | Strict (full blast radius and regression audit) | **Gate 1 (Mandatory Subagent Plan Review)** + **Gate 2 (Mandatory Subagent Code Review)** |
+| **`EPIC`** | Multi-repo, multi-domain, new DB tables + 3rd-party integration, ≥ 3 new screens, or ET > 40h. Satisfies ≥ 2/5 triggers. | Strong / XHigh | **Decomposition-first**: Mini Architecture Probe → Sub-task breakdown (each ≤ 24h, single-repo scope) → Each sub-task inherits own profile (`BUILD`/`DEEP`/`CRITICAL`) and runs its own Gate 1/Gate 2 per that profile. Parent `03` aggregates all sub-task verdicts via AND logic. | **Decomposition Gate (User Approval)** before sub-task scaffold. Per-sub-task gates per inherited profile. |
+
+### Mid-Flight Profile Escalation Rule (CRITICAL GUARD)
+If at any point during investigation, coding, or testing, a task triaged as `FAST`, `BUILD`, or `DEEP` expands into:
+1. **Triggers**: (a) Modifying Core/Shared files (root layouts, shared middleware, global configs, base DB models), (b) Altering public API contracts, shared schemas, or cross-module interfaces, or (c) Touching checkout, payment, authentication, or sensitive data mutations.
+2. **Mandatory Action**:
+   - **IMMEDIATELY PAUSE CODING**: Preserve existing working diff as-is (do NOT revert work in progress; write zero additional code).
+   - Escalate profile to `CRITICAL` (or `DEEP`).
+   - Expand File `02` to full depth (cross-task collision scan and blast radius audit, referencing current diff).
+   - Execute **Gate 1 Plan Review** (`CRITICAL`: Subagent; `DEEP`: Machine Self-Audit).
+   - Present current diff, escalated scope, blast radius, and revised ET to the user for **explicit re-approval** before resuming code modifications.
+
+---
+
+## 2. Gate 1: Plan Review (Before User Approval)
+
+- **`CRITICAL` tasks (or on explicit user request)**: Invoke independent Subagent (`Strict Tech Lead / Architect Reviewer`, `Model: inherit`) under **Strict No-Priming** (pass only `01_requirement.md`, `02_analysis_and_estimation.md`, and `tasks/CONSTRAINTS.md` — zero leading self-assurances). Proactively suggest `/boost` to the user to leverage DeepInvestigator to pressure-test assumptions and identify edge cases prior to code modification.
+- **`DEEP` tasks**: Execute **Structured Machine Self-Audit** against the 5-point mandate below, citing concrete machine checks in `02`.
+
+### 5-Point Deep Plan Audit Mandate (Subagent & Self-Audit)
+1. **Callers & Contract Check**: Inspect callers (`grep`, `view_file`) invoking the affected components/functions to confirm zero type errors, broken props, or layout collapses elsewhere.
+2. **Schema & Payload Verification**: Cross-reference models, database schemas, or sample API payloads to verify assumed data fields exist (anti-guessing).
+3. **Past Gotchas Cross-Check**: Inspect `tasks/CONSTRAINTS.md` and `tasks/*/02_*.md` to prevent regressing prior fixes.
+4. **Blast Radius Optimization**: Challenge whether the change can be achieved with a smaller diff or scoped helper without altering shared base templates.
+5. **Multi-Persona Criteria Audit (Anti-Happy-Path Gate)**: Verify `01` covers task-relevant BA, Adversarial QA, and End-User criteria. If only developer happy-path scenarios exist, return `NEEDS FIX: Superficial Acceptance Criteria` and specify missing edge cases.
+
+### Output & Status Cycle
+- Status cycle: `NOT RUN` → `IN PROGRESS` → `NEEDS FIX` → `PASS (Audited by Subagent — CRITICAL)` | `PASS (Self-Audited with Machine Trace — DEEP)` (or `BLOCKED — No Subagent Support`).
+- Every critique MUST cite **exact file path, line number, and failure scenario**.
+- For `CRITICAL` when subagents are unavailable: Record `BLOCKED — No Subagent Support` alongside the machine self-audit trace and pause for explicit user override approval.
+
+---
+
+## 3. Gate 2: Code Review (Post-Implementation)
+
+Triggered once code implementation is complete on `<TASK_ID>`:
+- **`DEEP` tasks**: Executed via **Structured Machine Self-Audit** directly by the Main Agent to maximize speed and conserve token budget.
+- **`CRITICAL` tasks (or on explicit user request)**: Mandatory independent Subagent review under **Strict No-Priming**.
+
+> [!WARNING]
+> **Anti-Blindspot Iron Law: Never Rely on `git diff` Alone**
+> Raw `git diff` is frequently incomplete or misleading because:
+> 1. It completely hides new untracked files (check `git status --porcelain`).
+> 2. It strips out the surrounding class/function architecture and lifecycle context.
+> 3. It cannot prove that code compiles, types pass, or edge cases run cleanly.
+> **Mandatory Review Scope**: Always pair revision diffs with `git status --porcelain`, `view_file` on surrounding code, and raw machine receipts from `skills/verification-loop/SKILL.md`.
+
+### Subagent Invocation & Working Tree Inspection (Strict No-Priming — CRITICAL)
+- **Role**: `Strict Code Reviewer / Auditor` (`Model: inherit`, read-only tools: `view_file`, `grep`, `run_command` read-only).
+- Provide ONLY `01_requirement.md`, verified contracts from `02` Sec 1, and the **complete working context**:
+  - `git status --porcelain` + `view_file` for all untracked files.
+  - `git diff origin/<base_branch>` (or `git diff origin/<base_branch>...HEAD` + `git diff HEAD` if commits exist).
+  - Machine outputs from `verification-loop`.
+  - *Never pass the author's trial-and-error notes or self-justifications.*
+
+### 6-Point Deep Code Audit Mandate
+1. Inspect **full surrounding file context** (`view_file`) around modified lines.
+2. Audit hidden pitfalls: memory leaks, unmounted async callbacks, event listener cleanups, null-safety, array bounds, CSS leakage, and public contract preservation.
+3. Verify 100% delivery of every criterion in `01_requirement.md`.
+4. **Regression Audit on Delta Fixes (Round 2+)**: Confirm patches do not regress previously passing ACs.
+5. **Intermediate State Transition Verification**: Confirm option/swatch clicks, dropdown toggles, and multi-step transitions handle intermediate states cleanly without throwing exceptions.
+6. **Contextual Siblings & Side-Effect Inspection**: Confirm DOM/state updates do not corrupt adjacent sibling nodes (price labels, badges, stock indicators) or leak unescaped template tags/HTML.
+7. **Convention Mirroring & Anti-Hardcoding Audit** (per [`references/code_hygiene_conventions.md`](code_hygiene_conventions.md)): Confirm zero hardcoded user-facing text (sourced from translation files/keys), zero hardcoded business/pricing thresholds, zero magic styling numbers, zero fabricated default fallbacks, and 100% adherence to the surrounding module's native dialect and naming conventions.
+
+### Finding & Sign-Off Protocol
+1. **Severity Tiers**:
+   - 🔴 **Critical (Hard Blocker)**: Logic bugs, data loss, security/auth flaws, crashes, or AC regressions -> blocks `PASS`.
+   - 🟡 **Important (Quality Blocker)**: Missing null/edge guards, missing error handlers, architecture fragility -> blocks `PASS`.
+   - 🟢 **Minor (Non-Blocking)**: Style/naming nitpicks, micro-optimizations -> recorded as suggestions; does NOT block `PASS`.
+2. **4-Field Finding Format (Anti-Vague Feedback)**: Every issue MUST specify:
+   - `File:line` | `What's wrong` | `Why it matters` | `How to fix`.
+3. **Verdict**: `Ready to merge / verify: YES` (`PASS`) | `WITH FIXES` (`NEEDS FIX`) | `NO` (`NEEDS FIX`).
+4. **Legitimate Technical Push-Back**: If the Reviewer misunderstood platform constraints (Shopify Liquid limits, BigCommerce Stencil, Magento XML, or intentional design), the Primary Agent may push back citing concrete docs, machine proof, or test outputs for re-evaluation.
+5. **Delta Fix Invalidation & Fallback**: Code edits in Round 2+ reset Gate 2 in `03` Sec 2 to `[ ] RE-CHECK NEEDED`. If subagents are unsupported, record `BLOCKED — No Subagent Support`, run self-audit citing at least one **Negative Machine Probe**, and await user waiver (`WAIVED (Approver: <User>, Rationale: <reason>, Limits: <scope>)`).
+
+---
+
+## 4. Systematic Debugging Protocol (Diagnosis + Execution Loop)
+
+### Part A — Diagnosis (Pre-Approval Investigation)
+1. **Reproduction & Preconditions**: Verify Preconditions First (asset receipt + data state), then reproduce expected vs actual behavior; if non-reproducible locally, document the gap explicitly rather than guessing.
+2. **Backward State Tracing**: Trace invalid state backward through callers and component boundaries to isolate the single originating root cause.
+3. **Falsifiable Hypothesis & Minimal Repro**: Formulate ONE falsifiable hypothesis with evidence; preserve or write a minimal reproduction check before proposing the fix in `02`.
+
+### Part B — Execution Loop (Post-Approval Verify-Fix Loop)
+- **`FAST` Tasks Exemption**: Single before/after check (1 line, no ledger row unless Attempt 1 fails; breaker and checkpoint rules apply from first failure).
+1. **AC-Aligned Probe (Red before Green)**: Use browser inspection (`repo-browser-session` / `chrome-devtools-mcp` / `/browser`) for UI/visual bugs, or fastest deterministic script/unit test for logic/API. Ensure probe was seen failing (or feature absence confirmed) before Attempt 1.
+2. **Re-Evaluation Checkpoints (Max attempts without forward progress)**:
+   - **Build / TypeScript / Import**: `1`
+   - **Logic / API / State**: `2`
+   - **CSS / Visual / Responsive**: `3`
+3. **File Checkpoints (`cp_<N>`) & Selective Rollback**:
+   - Before Attempt `N`, copy target files to `tasks/<TASK_DIR>/evidence/attempts/cp_<N>/` and note any new files created.
+   - *Forward Progress*: If Attempt `N` resolves a blocker to expose a downstream step, advance base to `cp_<N+1>`.
+   - *No Progress / Wrong Hypothesis*: Restore ONLY modified files from `cp_<N>/` and delete newly created attempt files.
+   - **STRICTLY FORBIDDEN**: `git restore .`, `git checkout .`, `git clean`, or `git checkout HEAD -- <file>` on uncommitted approved work.
+4. **Precondition Guards (Before counting an attempt as FAILED)**: Confirm (a) build/hot-reload/CDN actually served the new code, and (b) edited file is the active source of truth in `02` (not a compiled artifact).
+5. **Circuit Breaker & Escalation**:
+   - Trips when attempts reach the step 2 limit without progress, or on repeating identical failures, erratic failures, regressions, or exhausted hypotheses.
+   - **On Trip**:
+     1. STOP editing code -> enter **Runtime Evidence Mode** (log inputs/payloads/state at boundaries; for Build/TS inspect `tsconfig`/imports/versions; redact secrets/PII; remove all temporary logs afterwards and verify via diff).
+     2. Spawn **Fresh-Context Debugger** (Strict No-Priming) with ONLY original code, verbatim failure output, runtime evidence, and failed hypotheses list.
+     3. Execute at most **ONE** evidence-backed attempt. If it fails or regresses, STOP, finalize the Attempt Ledger in `03` Sec 4.1, and report to the user (if subagents unsupported, prompt user to resume in a fresh chat).

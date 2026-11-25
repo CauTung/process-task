@@ -1,0 +1,62 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "BlastRadiusReceipt",
+  "description": "Schema for blast radius and security leak audit receipts",
+  "type": "object",
+  "required": ["timestamp", "verdict", "summary", "audit"],
+  "properties": {
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "verdict": {
+      "type": "string",
+      "enum": ["PASS", "FAIL", "WARNING"]
+    },
+    "summary": {
+      "type": "object",
+      "required": ["total_violations", "secret_leaks_count", "undeclared_files_count", "core_file_violations_count"],
+      "properties": {
+        "total_violations": { "type": "integer", "minimum": 0 },
+        "secret_leaks_count": { "type": "integer", "minimum": 0 },
+        "undeclared_files_count": { "type": "integer", "minimum": 0 },
+        "core_file_violations_count": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "audit": {
+      "type": "object",
+      "required": ["modified_files", "declared_files", "violations"],
+      "properties": {
+        "modified_files": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "declared_files": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "violations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["type", "severity", "description"],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["SECRET_LEAK", "UNDECLARED_FILE", "CORE_FILE_TOUCHED"]
+              },
+              "severity": {
+                "type": "string",
+                "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW"]
+              },
+              "file": { "type": "string" },
+              "line": { "type": "integer" },
+              "description": { "type": "string" },
+              "snippet": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

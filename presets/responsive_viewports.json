@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "default_group": "standard",
+  "groups": {
+    "standard": [
+      "mobile_compact",
+      "mobile_large",
+      "tablet_portrait",
+      "desktop_fhd"
+    ],
+    "boundary_sweep": [
+      "mobile_narrow",
+      "mobile_compact",
+      "mobile_large",
+      "tablet_portrait",
+      "desktop_fhd"
+    ],
+    "mobile_only": [
+      "mobile_narrow",
+      "mobile_compact",
+      "mobile_standard",
+      "mobile_large"
+    ],
+    "full_spectrum": [
+      "mobile_narrow",
+      "mobile_compact",
+      "mobile_standard",
+      "mobile_large",
+      "tablet_portrait",
+      "laptop_standard",
+      "desktop_fhd"
+    ]
+  },
+  "viewports": {
+    "mobile_narrow": {
+      "name": "Mobile Boundary Min (Android Compact / 360px)",
+      "width": 360,
+      "height": 780,
+      "deviceScaleFactor": 2,
+      "isMobile": true,
+      "hasTouch": true,
+      "category": "mobile"
+    },
+    "mobile_compact": {
+      "name": "Mobile Small (iPhone SE / 375px)",
+      "width": 375,
+      "height": 667,
+      "deviceScaleFactor": 2,
+      "isMobile": true,
+      "hasTouch": true,
+      "category": "mobile"
+    },
+    "mobile_standard": {
+      "name": "Mobile Standard (iPhone 15 / 16 / 393px)",
+      "width": 393,
+      "height": 852,
+      "deviceScaleFactor": 3,
+      "isMobile": true,
+      "hasTouch": true,
+      "category": "mobile"
+    },
+    "mobile_large": {
+      "name": "Mobile Large (iPhone Pro Max / Galaxy Ultra / 430px)",
+      "width": 430,
+      "height": 932,
+      "deviceScaleFactor": 3,
+      "isMobile": true,
+      "hasTouch": true,
+      "category": "mobile"
+    },
+    "tablet_portrait": {
+      "name": "Tablet Portrait (iPad Mini / Air / 768px)",
+      "width": 768,
+      "height": 1024,
+      "deviceScaleFactor": 2,
+      "isMobile": true,
+      "hasTouch": true,
+      "category": "tablet"
+    },
+    "laptop_standard": {
+      "name": "Laptop Standard (13-inch Display / 1280px)",
+      "width": 1280,
+      "height": 800,
+      "deviceScaleFactor": 1,
+      "isMobile": false,
+      "hasTouch": false,
+      "category": "desktop"
+    },
+    "desktop_fhd": {
+      "name": "Desktop Standard (Full HD Canvas / 1440px)",
+      "width": 1440,
+      "height": 900,
+      "deviceScaleFactor": 1,
+      "isMobile": false,
+      "hasTouch": false,
+      "category": "desktop"
+    }
+  }
+}

@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "name": "process-task",
+  "version": "2.1.0",
+  "description": "Deterministic, three-lens task orchestration engine with canonical task artifacts, automated visual & aesthetic verification, and closed-loop feedback triage.",
+  "author": "Antigravity Engineering",
+  "license": "MIT",
+  "environment": {
+    "node": ">=20.0.0",
+    "python": ">=3.10.0",
+    "browser": "google-chrome-stable (headless CDP support)"
+  },
+  "structure": {
+    "root": "skills/process-task",
+    "artifacts": {
+      "requirement": "01_requirement.md",
+      "analysis_and_estimation": "02_analysis_and_estimation.md",
+      "verification_and_handover": "03_verification_and_handover.md"
+    },
+    "directories": {
+      "references": "references/",
+      "resources": "resources/",
+      "scripts": "scripts/",
+      "presets": "presets/",
+      "config": "config/",
+      "schemas": "schemas/"
+    }
+  },
+  "tools": [
+    {
+      "name": "pt",
+      "entrypoint": "scripts/pt.py",
+      "description": "Unified CLI orchestrator wrapping init, check-local, check-ui, and handover workflows.",
+      "args": ["<init|check-local|check-ui|handover>", "<TASK_ID_OR_PATH>", "[OPTIONS]"]
+    },
+    {
+      "name": "scaffold_task",
+      "entrypoint": "scripts/governance/scaffold_task.sh",
+      "description": "Scaffolds canonical task folder and template files (01, 02, 03).",
+      "args": ["<TASK_ID>", "[--epic]", "[--et-only]"]
+    },
+    {
+      "name": "git_preflight",
+      "entrypoint": "scripts/git/git_preflight.sh",
+      "description": "Validates git worktree cleanliness, branch synchronization, and unstaged modifications.",
+      "args": ["[REPO_DIR]"]
+    },
+    {
+      "name": "diff_fingerprint",
+      "entrypoint": "scripts/git/diff_fingerprint.sh",
+      "description": "Computes a deterministic hash fingerprint representing commit ID and uncommitted diff.",
+      "args": ["[REPO_DIR]"]
+    },
+    {
+      "name": "extract_reference_styles",
+      "entrypoint": "scripts/visual/extract_reference_styles.js",
+      "description": "Extracts computed CSS styles from an existing reference component via Chrome CDP.",
+      "args": ["<URL>", "<SELECTOR>", "[OUTPUT_JSON]"]
+    },
+    {
+      "name": "capture_responsive_viewports",
+      "entrypoint": "scripts/visual/capture_responsive_viewports.sh",
+      "description": "Captures screenshots across mobile, tablet, and desktop viewports simultaneously.",
+      "args": ["<URL>", "<OUTPUT_DIR>", "[PREFIX]"]
+    },
+    {
+      "name": "audit_ui_page",
+      "entrypoint": "scripts/visual/audit_ui_page.js",
+      "description": "Performs automated visual and structural defect audits (overflow, image distortion, touch targets, console errors).",
+      "args": ["<URL>", "[OUTPUT_JSON]"]
+    },
+    {
+      "name": "verify_tier1",
+      "entrypoint": "scripts/runners/verify_tier1.sh",
+      "description": "Runs automated Tier 1 quality checks (build, lint, type-check, tests) and generates markdown output.",
+      "args": ["[PROJECT_DIR]"]
+    },
+    {
+      "name": "triage_feedback",
+      "entrypoint": "scripts/governance/triage_feedback.py",
+      "description": "Classifies multi-item stakeholder feedback and outputs structured delta plan markdown.",
+      "args": ["<FEEDBACK_LEDGER_JSON>", "[OUTPUT_DELTA_MD]"]
+    },
+    {
+      "name": "audit_blast_radius",
+      "entrypoint": "scripts/security/audit_blast_radius.py",
+      "description": "Audits git diff against declared files in 02 and scans for credential/secret leaks.",
+      "args": ["[TASK_DIR]", "[REPO_DIR]", "[--output OUTPUT_JSON]"]
+    },
+    {
+      "name": "audit_api_contract",
+      "entrypoint": "scripts/network/audit_api_contract.py",
+      "description": "Verifies API / REST / GraphQL endpoints, asserting HTTP status, latency, CDN cache headers, and JSON schemas.",
+      "args": ["--url <URL>", "[OPTIONS]"]
+    },
+    {
+      "name": "detect_toolchain",
+      "entrypoint": "scripts/governance/detect_toolchain.py",
+      "description": "Auto-detects framework, package manager, build/lint/test commands, and deploy archetype in <15ms.",
+      "args": ["[REPO_DIR]", "[--json]"]
+    },
+    {
+      "name": "audit_task_health",
+      "entrypoint": "scripts/governance/audit_task_health.py",
+      "description": "Evaluates task completion, canonical file hygiene, evidence veracity, and status synchronization.",
+      "args": ["<TASK_DIR>", "[--json]"]
+    },
+    {
+      "name": "lint_handover",
+      "entrypoint": "scripts/governance/lint_handover.py",
+      "description": "Lints handover comments for client-readiness (zero emoji, no technical jargon, concrete links, no console scripts).",
+      "args": ["<TASK_DIR_OR_COMMENT_FILE>", "[--json]"]
+    },
+    {
+      "name": "lint_template_syntax",
+      "entrypoint": "scripts/syntax/lint_template_syntax.py",
+      "description": "Lints Shopify Liquid and BigCommerce Stencil Handlebars templates for syntax, tag balancing, schema JSON, and gotchas.",
+      "args": ["[FILES_OR_DIR]", "[--git-diff]", "[--repo REPO_DIR]"]
+    },
+    {
+      "name": "diff_visual_snapshots",
+      "entrypoint": "scripts/visual/diff_visual_snapshots.py",
+      "description": "Compares baseline (before) and candidate (after) screenshots, highlighting layout shifts and generating tri-panel visual proof.",
+      "args": ["<BASELINE_IMG>", "<CANDIDATE_IMG>", "[--output-diff DIFF]", "[--side-by-side SBS]"]
+    },
+    {
+      "name": "sanitize_browser_session",
+      "entrypoint": "scripts/visual/sanitize_browser_session.js",
+      "description": "Enforces zero-ghost-theme testing (clears preview cookies, asserts live theme role) and strips obstructing overlays before screenshotting.",
+      "args": ["<URL>", "[--mode live|preview]", "[--clear-storage]", "[--screenshot FILE]"]
+    }
+  ]
+}

@@ -1,0 +1,89 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "FeedbackLedger",
+  "description": "Schema for structured stakeholder feedback triage in Protocol E",
+  "type": "object",
+  "required": ["task_id", "round", "items"],
+  "properties": {
+    "task_id": {
+      "type": "string",
+      "description": "Identifier of the task, e.g. PROJ-1234"
+    },
+    "round": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Review round number (1 for initial feedback, 2+ for subsequent)"
+    },
+    "source": {
+      "type": "string",
+      "enum": ["client", "qa", "tech_lead", "internal_audit", "user_testing"],
+      "default": "client"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "items": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "reported_issue",
+          "classification",
+          "severity",
+          "root_cause",
+          "regression_risk",
+          "verification_plan"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^FB-[0-9]{2,}$",
+            "description": "Feedback item identifier, e.g. FB-01, FB-02"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 3
+          },
+          "reported_issue": {
+            "type": "string",
+            "minLength": 5
+          },
+          "classification": {
+            "type": "string",
+            "enum": [
+              "Bug",
+              "Live_Behavior",
+              "Spec_Gap",
+              "Environmental",
+              "Out_of_Scope"
+            ]
+          },
+          "severity": {
+            "type": "string",
+            "enum": ["Cosmetic", "Minor", "Major", "Blocker"]
+          },
+          "root_cause": {
+            "type": "string",
+            "minLength": 5
+          },
+          "affected_components": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "regression_risk": {
+            "type": "string",
+            "enum": ["None", "Low", "Medium", "High"]
+          },
+          "verification_plan": {
+            "type": "string",
+            "minLength": 5
+          }
+        }
+      }
+    }
+  }
+}

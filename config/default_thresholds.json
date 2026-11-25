@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "audit_engine": {
+    "version": "1.0.0",
+    "mode": "strict"
+  },
+  "thresholds": {
+    "image_aspect_ratio_distortion_tolerance": 0.15,
+    "minimum_touch_target_size_px": 44,
+    "maximum_horizontal_overflow_px": 0,
+    "max_navigation_timeout_ms": 15000,
+    "max_screenshot_timeout_ms": 10000,
+    "network_idle_timeout_ms": 1500
+  },
+  "visual_rules": {
+    "flag_broken_images": true,
+    "flag_stretched_media": true,
+    "flag_horizontal_overflow": true,
+    "flag_small_touch_targets": true,
+    "flag_uncaught_console_errors": true
+  },
+  "console_error_signatures": [
+    "TypeError",
+    "ReferenceError",
+    "SyntaxError",
+    "Uncaught",
+    "Failed to load resource: the server responded with a status of 404",
+    "Failed to load resource: the server responded with a status of 500"
+  ]
+}

@@ -1,0 +1,63 @@
+# Three-Lens Quality Rubric (Machine-Readable Heuristics)
+version: "2.1"
+
+lenses:
+  business_analyst:
+    role: "Commercial Viability & Requirement Integrity"
+    criteria:
+      - id: "BA-01"
+        name: "Commercial Purpose Alignment"
+        prompt: "Does the feature solve the exact business goal described in the ticket, without cutting commercial corners?"
+        mandatory: true
+      - id: "BA-02"
+        name: "Information Hierarchy"
+        prompt: "Does the visual weight match business importance (primary CTA prominent, secondary actions subtle)?"
+        mandatory: true
+      - id: "BA-03"
+        name: "Empty & Boundary States"
+        prompt: "What happens when data is empty (0 products, 0 reviews, no image)? Does it render gracefully?"
+        mandatory: true
+      - id: "BA-04"
+        name: "Scope Discipline"
+        prompt: "Are existing live platform bugs cleanly separated from new ticket scope?"
+        mandatory: true
+
+  quality_assurance:
+    role: "Adversarial Skepticism & Boundary Exploration"
+    criteria:
+      - id: "QA-01"
+        name: "Extreme Viewport Testing"
+        prompt: "Has the layout been tested on both 375px (compact mobile) and 1440px (desktop)?"
+        mandatory: true
+      - id: "QA-02"
+        name: "Boundary Counts"
+        prompt: "Verified with minimum count (0 or 1 item) and maximum count (multi-line overflow, long titles)?"
+        mandatory: true
+      - id: "QA-03"
+        name: "Zero Regression Check"
+        prompt: "Did modifying this feature accidentally alter unrelated components or global styles?"
+        mandatory: true
+      - id: "QA-04"
+        name: "Machine Evidence Verification"
+        prompt: "Is every PASS backed by fresh machine receipts (screenshots, DOM checks, terminal outputs)?"
+        mandatory: true
+
+  end_user:
+    role: "Aesthetic Harmony & Frictionless Interaction"
+    criteria:
+      - id: "EU-01"
+        name: "Design DNA Conformance"
+        prompt: "Do typography, font-weight, padding, colors, and border-radii blend seamlessly with existing live components?"
+        mandatory: true
+      - id: "EU-02"
+        name: "Media Fidelity"
+        prompt: "Are images, badges, and icons sharp with natural aspect ratios (zero squishing or stretching)?"
+        mandatory: true
+      - id: "EU-03"
+        name: "Touch & Click Ergonomics"
+        prompt: "Are interactive targets at least 44x44px and positioned safely away from accidental triggers?"
+        mandatory: true
+      - id: "EU-04"
+        name: "Text Wrap & Mobile Polish"
+        prompt: "Are mobile buttons wrapping cleanly without single-letter orphan words or button text overflowing containers across the 360px–430px mobile range?"
+        mandatory: true

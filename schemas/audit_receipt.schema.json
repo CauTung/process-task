@@ -1,0 +1,99 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "UIAuditReceipt",
+  "description": "Schema for automated UI & visual audit verification receipts",
+  "type": "object",
+  "required": ["url", "timestamp", "viewport", "summary", "checks"],
+  "properties": {
+    "url": {
+      "type": "string",
+      "format": "uri"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "viewport": {
+      "type": "object",
+      "required": ["width", "height", "dpr"],
+      "properties": {
+        "width": { "type": "integer" },
+        "height": { "type": "integer" },
+        "dpr": { "type": "number" }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["total_issues", "verdict"],
+      "properties": {
+        "total_issues": { "type": "integer", "minimum": 0 },
+        "verdict": { "type": "string", "enum": ["PASS", "FAIL", "WARNING"] },
+        "breakdown": {
+          "type": "object",
+          "properties": {
+            "horizontal_overflow": { "type": "integer" },
+            "distorted_images": { "type": "integer" },
+            "broken_images": { "type": "integer" },
+            "undersized_touch_targets": { "type": "integer" },
+            "console_errors": { "type": "integer" }
+          }
+        }
+      }
+    },
+    "checks": {
+      "type": "object",
+      "properties": {
+        "horizontal_overflow": {
+          "type": "object",
+          "properties": {
+            "detected": { "type": "boolean" },
+            "scroll_width": { "type": "integer" },
+            "client_width": { "type": "integer" },
+            "offending_elements": {
+              "type": "array",
+              "items": { "type": "string" }
+            }
+          }
+        },
+        "distorted_images": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "selector": { "type": "string" },
+              "natural_ratio": { "type": "number" },
+              "rendered_ratio": { "type": "number" },
+              "distortion_percent": { "type": "number" }
+            }
+          }
+        },
+        "broken_images": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "selector": { "type": "string" },
+              "src": { "type": "string" }
+            }
+          }
+        },
+        "touch_target_violations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "selector": { "type": "string" },
+              "width": { "type": "number" },
+              "height": { "type": "number" },
+              "text": { "type": "string" }
+            }
+          }
+        },
+        "console_errors": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    }
+  }
+}

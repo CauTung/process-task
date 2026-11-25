@@ -1,0 +1,42 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Boundary and Edge Case Test Vectors for Adversarial QA & Input Resilience Testing",
+  "string_vectors": {
+    "unbroken_long_slug": "SupercalifragilisticexpialidociousUnbrokenLongProductIdentifierWithoutSpacesToTestContainerOverflowAndWordBreakCSSBehavior1234567890",
+    "multiline_wrapping_title": "Extraordinary Handcrafted Vintage Heritage Collection Overcoat Made From 100% Sustainable Recycled Cashmere Wool With Double Breasted Horn Buttons And Waterproof Breathable Storm Flap Protection",
+    "special_characters_and_html_entities": "<script>alert('xss')</script> &amp; &lt;b&gt;Bold Text&lt;/b&gt; \"Double Quotes\" 'Single' / Backslash \\ & % $ # @ !",
+    "emojis_and_unicode_symbols": "🎉 Spring Launch Sale! 🚀 🛍️ 100% Organic 🌱 ⭐⭐⭐⭐⭐ (5/5) 🇦🇺 Australian Made ❄️ Cold Wash Only",
+    "multilingual_scripts": {
+      "japanese": "極上のメリノウールセーター - 職人仕立て",
+      "arabic_rtl": "سترة صوف ميرينو فائقة الجودة - صناعة يدوية",
+      "cyrillic": "Свитер из тонкой мериносовой шерсти ручной вязки",
+      "vietnamese": "Áo len lông cừu Merino thủ công cao cấp"
+    },
+    "whitespace_extremes": "   Leading and trailing whitespace with \n\n newline and \t tabs   "
+  },
+  "numeric_vectors": {
+    "zero_quantity": 0,
+    "negative_price": -19.99,
+    "zero_price_free": 0.00,
+    "floating_point_imprecision": 0.1,
+    "large_currency_amount": 99999999.99,
+    "fractional_cents": 149.99999
+  },
+  "structural_vectors": {
+    "empty_array": [],
+    "empty_object": {},
+    "null_value": null,
+    "undefined_key": null,
+    "deeply_nested_object": {
+      "level1": {
+        "level2": {
+          "level3": {
+            "level4": {
+              "value": "deep_payload"
+            }
+          }
+        }
+      }
+    }
+  }
+}

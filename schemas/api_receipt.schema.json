@@ -1,0 +1,52 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "APIContractReceipt",
+  "description": "Schema for API & Cache Contract verification receipts",
+  "type": "object",
+  "required": ["url", "method", "timestamp", "response", "verdict", "assertions"],
+  "properties": {
+    "url": { "type": "string" },
+    "method": { "type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] },
+    "timestamp": { "type": "string", "format": "date-time" },
+    "response": {
+      "type": "object",
+      "required": ["status_code", "latency_ms", "headers"],
+      "properties": {
+        "status_code": { "type": "integer" },
+        "latency_ms": { "type": "number" },
+        "headers": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "cache": {
+          "type": "object",
+          "properties": {
+            "cf_cache_status": { "type": ["string", "null"] },
+            "cache_control": { "type": ["string", "null"] },
+            "age": { "type": ["string", "null"] },
+            "etag": { "type": ["string", "null"] },
+            "is_cached": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "verdict": {
+      "type": "string",
+      "enum": ["PASS", "FAIL"]
+    },
+    "assertions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["target", "expected", "actual", "passed"],
+        "properties": {
+          "target": { "type": "string" },
+          "expected": {},
+          "actual": {},
+          "passed": { "type": "boolean" },
+          "message": { "type": "string" }
+        }
+      }
+    }
+  }
+}

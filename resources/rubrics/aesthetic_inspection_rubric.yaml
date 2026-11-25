@@ -1,0 +1,55 @@
+# Aesthetic & Visual Inspection Rubric (Field Reality Protocol F)
+version: "1.0"
+description: "Machine-readable aesthetic, typographic, and ergonomics evaluation criteria for visual acceptance."
+
+dimensions:
+  media_integrity:
+    name: "Media & Aspect Ratio Preservation"
+    criteria:
+      - id: "AES-01"
+        rule: "No squished, stretched, or distorted images or video"
+        check: "Rendered natural aspect ratio versus rendered box aspect ratio variance must be <= 0.15."
+        css_mandates:
+          - "object-fit: cover | contain"
+          - "aspect-ratio: <ratio> or width: 100%; height: auto;"
+        severity: "CRITICAL"
+      - id: "AES-02"
+        rule: "Zero broken media elements"
+        check: "All img and video elements must have naturalWidth > 0 and naturalHeight > 0 without 404/403 network failures."
+        severity: "BLOCKING"
+
+  typography_and_text:
+    name: "Typographic Hierarchy & Truncation"
+    criteria:
+      - id: "AES-03"
+        rule: "Design token typographic scale conformity"
+        check: "Font sizes, line heights, and weights must mirror canonical reference components or global tokens (DNA Anchoring)."
+        severity: "MAJOR"
+      - id: "AES-04"
+        rule: "Resilient text truncation & overflow containment"
+        check: "Multi-line text (product titles, descriptions) must use -webkit-line-clamp or overflow wrap to prevent container blowout."
+        severity: "MAJOR"
+
+  ergonomics_and_touch:
+    name: "Touch Target Size & Mobile Ergonomics"
+    criteria:
+      - id: "AES-05"
+        rule: "Minimum touch target dimensions on viewports <= 430px"
+        check: "Interactive targets (buttons, links, swatches, form inputs) must have a bounding rect >= 44x44 CSS pixels."
+        severity: "MAJOR"
+      - id: "AES-06"
+        rule: "Zero horizontal viewport overflow leaks"
+        check: "document.documentElement.scrollWidth must equal window.innerWidth on mobile viewports."
+        severity: "BLOCKING"
+
+  interaction_and_states:
+    name: "Interaction Feedback & States"
+    criteria:
+      - id: "AES-07"
+        rule: "Four distinct interactive states"
+        check: "All actionable elements must implement default, hover, active/focus-visible, and disabled states."
+        severity: "MAJOR"
+      - id: "AES-08"
+        rule: "Sibling DOM integrity during swatch/option changes"
+        check: "Selecting swatches or variants must update pricing, inventory, and badges without corrupting sibling markup or injecting raw HTML."
+        severity: "BLOCKING"

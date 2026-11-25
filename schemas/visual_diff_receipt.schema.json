@@ -1,0 +1,39 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "VisualDiffReceipt",
+  "description": "Schema for automated A/B visual regression comparison receipts",
+  "type": "object",
+  "required": ["timestamp", "baseline_image", "candidate_image", "diff_metrics", "verdict"],
+  "properties": {
+    "timestamp": { "type": "string", "format": "date-time" },
+    "baseline_image": { "type": "string" },
+    "candidate_image": { "type": "string" },
+    "baseline_size": {
+      "type": "object",
+      "properties": { "width": { "type": "integer" }, "height": { "type": "integer" } }
+    },
+    "candidate_size": {
+      "type": "object",
+      "properties": { "width": { "type": "integer" }, "height": { "type": "integer" } }
+    },
+    "dimension_delta": {
+      "type": "object",
+      "properties": { "width_delta": { "type": "integer" }, "height_delta": { "type": "integer" } }
+    },
+    "diff_metrics": {
+      "type": "object",
+      "required": ["total_pixels", "changed_pixels", "diff_percent", "threshold_percent"],
+      "properties": {
+        "total_pixels": { "type": "integer" },
+        "changed_pixels": { "type": "integer" },
+        "diff_percent": { "type": "number" },
+        "threshold_percent": { "type": "number" },
+        "bounding_box": { "type": ["array", "null"] }
+      }
+    },
+    "verdict": {
+      "type": "string",
+      "enum": ["PASS", "SHIFT_DETECTED", "FAIL"]
+    }
+  }
+}

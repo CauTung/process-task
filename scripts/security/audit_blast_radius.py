@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+# ==============================================================================
+# audit_blast_radius.py - Blast Radius & Secret Leak Security Audit
+# Part of process-task skill (Antigravity Customization)
+# Usage: ./scripts/security/audit_blast_radius.py [TASK_DIR] [REPO_DIR] [--output OUTPUT_JSON]
+# Example: ./scripts/security/audit_blast_radius.py tasks/PROJ-1234 . --output evidence/probes/blast_receipt.json
+# ==============================================================================
+
+import argparse
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_RULES_PATH = os.path.join(SCRIPT_DIR, "../../config/security_rules.json")
+
+
+def load_rules(repo_dir):
+    rules = {
+        "secret_patterns": [],
+        "core_file_patterns": [],
+        "whitelist_patterns": []
+    }
+    # 1. Base rules
+    if os.path.exists(DEFAULT_RULES_PATH):
+        try:
+            with open(DEFAULT_RULES_PATH, "r", encoding="utf-8") as f:
+                rules = json.load(f)
+        except Exception as e:
+            print(f"[Warning] Failed loading base security rules: {e}", file=sys.stderr)
+
+    # 2. Project overrides (.security_rules.json or .security_whitelist)
+    project_rules = os.path.join(repo_dir, ".security_rules.json")
+    if os.path.exists(project_rules):
+        try:
+            with open(project_rules, "r", encoding="utf-8") as f:
+                overrides = json.load(f)
+                rules["whitelist_patterns"].extend(overrides.get("whitelist_patterns", []))
+                rules["secret_patterns"].extend(overrides.get("secret_patterns", []))
+        except Exception:
+            pass
+
+    project_whitelist = os.path.join(repo_dir, ".security_whitelist")
+    if os.path.exists(project_whitelist):
+        try:
+            with open(project_whitelist, "r", encoding="utf-8") as f:
+                for line in f:
+                    stripped = line.strip()
+                    if stripped and not stripped.startswith("#"):
+                        rules["whitelist_patterns"].append(re.escape(stripped))
+        except Exception:
+            pass
+
+    return rules
+
+
+def extract_declared_files(task_dir):
+    plan_path = os.path.join(task_dir, "02_analysis_and_estimation.md")
+    if not os.path.exists(plan_path):
+        return []
+
+    declared = set()
+    try:
+        with open(plan_path, "r", encoding="utf-8") as f:
+            lines = f.readlines()
+
+        in_files_section = False
+        for line in lines:
+            line_clean = line.strip()
+            # Detect section 3 header
+            if re.match(r"^##\s*(?:3\.|Targeted\s*Files|Architecture\s*Plan)", line_clean, re.IGNORECASE):
+                in_files_section = True
+                continue
+            elif in_files_section and re.match(r"^##\s+[0-9]", line_clean):
+                in_files_section = False
+                break
+
+            if in_files_section:
+                # Find backtick enclosed file paths
+                matches = re.findall(r"`([^`]+?\.[a-zA-Z0-9]+)`", line)
+                for m in matches:
+                    # Ignore commands or generic filenames
+                    if not re.search(r"\s", m) and "/" in m or "." in m:
+                        declared.add(m.strip("/"))
+    except Exception as e:
+        print(f"[Warning] Failed parsing 02 plan: {e}", file=sys.stderr)
+
+    return sorted(list(declared))
+
+
+def detect_base_branch(repo_dir):
+    try:
+        res = subprocess.run(
+            ["git", "-C", repo_dir, "symbolic-ref", "refs/remotes/origin/HEAD"],
+            capture_output=True, text=True, check=False
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            return res.stdout.strip().replace("refs/remotes/origin/", "")
+        b_res = subprocess.run(
+            ["git", "-C", repo_dir, "branch", "-r"],
+            capture_output=True, text=True, check=False
+        )
+        for candidate in ["production", "development", "staging", "main", "master", "dev"]:
+            if f"origin/{candidate}" in b_res.stdout:
+                return candidate
+    except Exception:
+        pass
+    return "main"
+
+
+def get_git_status(repo_dir, base_branch=None):
+    """Returns modified files across uncommitted working tree and task branch commits."""
+    modified = set()
+    # 1. Uncommitted working tree files
+    try:
+        status_res = subprocess.run(
+            ["git", "-C", repo_dir, "status", "--porcelain"],
+            capture_output=True, text=True, check=True
+        )
+        for line in status_res.stdout.splitlines():
+            if line:
+                path = line[3:].strip()
+                if " -> " in path:
+                    path = path.split(" -> ")[1].strip()
+                if not path.startswith("tasks/") and not path.startswith(".gemini/"):
+                    modified.add(path)
+    except Exception as e:
+        print(f"[Warning] Git status failed: {e}", file=sys.stderr)
+
+    # 2. Committed branch changes compared to base branch (e.g. origin/master...HEAD)
+    resolved_base = base_branch or detect_base_branch(repo_dir)
+    for ref_spec in [f"origin/{resolved_base}...HEAD", f"{resolved_base}...HEAD", "HEAD~1...HEAD"]:
+        try:
+            diff_res = subprocess.run(
+                ["git", "-C", repo_dir, "diff", ref_spec, "--name-only"],
+                capture_output=True, text=True, check=False
+            )
+            if diff_res.returncode == 0 and diff_res.stdout.strip():
+                for line in diff_res.stdout.splitlines():
+                    path = line.strip()
+                    if path and not path.startswith("tasks/") and not path.startswith(".gemini/"):
+                        modified.add(path)
+                if modified:
+                    break
+        except Exception:
+            pass
+
+    return sorted(list(modified))
+
+
+def get_git_diff(repo_dir, base_branch=None):
+    """Returns complete diff across uncommitted working tree and task branch commits."""
+    resolved_base = base_branch or detect_base_branch(repo_dir)
+    for ref_spec in [f"origin/{resolved_base}...HEAD", f"{resolved_base}...HEAD"]:
+        try:
+            res = subprocess.run(
+                ["git", "-C", repo_dir, "diff", ref_spec],
+                capture_output=True, text=True, check=False
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                return res.stdout
+        except Exception:
+            pass
+
+    try:
+        diff_res = subprocess.run(
+            ["git", "-C", repo_dir, "diff", "HEAD"],
+            capture_output=True, text=True
+        )
+        return diff_res.stdout
+    except Exception:
+        return ""
+
+
+def scan_secrets(diff_text, rules):
+    violations = []
+    whitelist_regexes = [re.compile(p) for p in rules.get("whitelist_patterns", [])]
+    secret_patterns = rules.get("secret_patterns", [])
+
+    current_file = "unknown"
+    line_number = 0
+
+    for raw_line in diff_text.splitlines():
+        if raw_line.startswith("diff --git"):
+            m = re.search(r"b/(.+)$", raw_line)
+            if m:
+                current_file = m.group(1)
+            line_number = 0
+            continue
+        elif raw_line.startswith("@@"):
+            m = re.search(r"\+([0-9]+)", raw_line)
+            if m:
+                line_number = int(m.group(1))
+            continue
+
+        if not raw_line.startswith("+") or raw_line.startswith("+++"):
+            continue
+
+        line_number += 1
+        line_content = raw_line[1:].strip()
+
+        # Check for inline suppression
+        if "// nosec" in line_content or "# nosec" in line_content:
+            continue
+
+        # Check against whitelist
+        is_whitelisted = any(w.search(line_content) for w in whitelist_regexes)
+        if is_whitelisted:
+            continue
+
+        # Match against patterns
+        for sp in secret_patterns:
+            pattern = sp["regex"]
+            if re.search(pattern, line_content):
+                # Redact matched text
+                redacted_snippet = re.sub(pattern, "[REDACTED_SECRET]", line_content)[:120]
+                violations.append({
+                    "type": "SECRET_LEAK",
+                    "severity": sp.get("severity", "CRITICAL"),
+                    "file": current_file,
+                    "line": line_number,
+                    "description": f"Potential {sp['name']} detected",
+                    "snippet": redacted_snippet
+                })
+                break
+
+    return violations
+
+
+def audit_blast_radius(declared_files, modified_files, core_patterns):
+    violations = []
+    core_regexes = [re.compile(p) for p in core_patterns]
+
+    declared_set = set(os.path.normpath(f) for f in declared_files)
+
+    for mod in modified_files:
+        norm_mod = os.path.normpath(mod)
+
+        # Check core file
+        is_core = any(cp.search(norm_mod) for cp in core_regexes)
+        if is_core and norm_mod not in declared_set:
+            violations.append({
+                "type": "CORE_FILE_TOUCHED",
+                "severity": "CRITICAL",
+                "file": norm_mod,
+                "line": 0,
+                "description": "Core/shared framework file touched without explicit declaration",
+                "snippet": norm_mod
+            })
+            continue
+
+        # Check undeclared file
+        if declared_files and norm_mod not in declared_set:
+            violations.append({
+                "type": "UNDECLARED_FILE",
+                "severity": "HIGH",
+                "file": norm_mod,
+                "line": 0,
+                "description": "File modified but not declared in 02 architecture plan (Blast radius drift)",
+                "snippet": norm_mod
+            })
+
+    return violations
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Blast Radius & Secret Leak Auditor")
+    parser.add_argument("task_dir", nargs="?", default=".", help="Path to task directory containing 02")
+    parser.add_argument("repo_dir", nargs="?", default=".", help="Path to repository root")
+    parser.add_argument("--base-branch", default=None, help="Base branch for git diff comparison")
+    parser.add_argument("--output", help="Path to write JSON receipt")
+    parser.add_argument("--strict", action="store_true", default=True, help="Enforce hard-stop on undeclared files")
+
+    args = parser.parse_args()
+
+    task_dir = os.path.abspath(args.task_dir)
+    repo_dir = os.path.abspath(args.repo_dir)
+
+    rules = load_rules(repo_dir)
+    declared_files = extract_declared_files(task_dir)
+    modified_files = get_git_status(repo_dir, base_branch=args.base_branch)
+    diff_text = get_git_diff(repo_dir, base_branch=args.base_branch)
+
+    secret_violations = scan_secrets(diff_text, rules)
+    blast_violations = audit_blast_radius(declared_files, modified_files, rules.get("core_file_patterns", []))
+
+    all_violations = secret_violations + blast_violations
+
+    secret_count = len(secret_violations)
+    undeclared_count = len([v for v in blast_violations if v["type"] == "UNDECLARED_FILE"])
+    core_count = len([v for v in blast_violations if v["type"] == "CORE_FILE_TOUCHED"])
+
+    is_fail = secret_count > 0 or core_count > 0 or (args.strict and undeclared_count > 0)
+    verdict = "FAIL" if is_fail else ("WARNING" if undeclared_count > 0 else "PASS")
+
+    receipt = {
+        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "verdict": verdict,
+        "summary": {
+            "total_violations": len(all_violations),
+            "secret_leaks_count": secret_count,
+            "undeclared_files_count": undeclared_count,
+            "core_file_violations_count": core_count
+        },
+        "audit": {
+            "modified_files": modified_files,
+            "declared_files": declared_files,
+            "violations": all_violations
+        }
+    }
+
+    # Print summary report
+    print(f"=== BLAST RADIUS & SECURITY AUDIT: [{verdict}] ===")
+    print(f"Modified Files ({len(modified_files)}) | Declared in 02 ({len(declared_files)}) | Violations ({len(all_violations)})\n")
+
+    if not all_violations:
+        print("[OK] Zero secret leaks detected.")
+        print("[OK] All modified files cleanly match approved 02 plan.")
+    else:
+        for idx, v in enumerate(all_violations, 1):
+            print(f"{idx}. [{v['type']}] ({v['severity']}) {v['file']}: {v['description']}")
+            if v.get("snippet"):
+                print(f"   Snippet: {v['snippet']}")
+
+    if args.output:
+        os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
+        with open(args.output, "w", encoding="utf-8") as f:
+            json.dump(receipt, f, indent=2)
+        print(f"\nAudit receipt saved to: {args.output}")
+
+    # Exit code
+    if is_fail:
+        sys.exit(1)
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()

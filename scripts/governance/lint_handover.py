@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+# ==============================================================================
+# lint_handover.py - Client & QA Handover Comment Quality Linter
+# Part of process-task skill (Antigravity Customization)
+# Usage: ./scripts/governance/lint_handover.py <TASK_DIR_OR_COMMENT_FILE>
+# Example: ./scripts/governance/lint_handover.py tasks/TASK-1024
+# ==============================================================================
+
+import argparse
+import json
+import os
+import re
+import sys
+
+
+def extract_handover_comment(target_path):
+    if os.path.isfile(target_path):
+        with open(target_path, "r", encoding="utf-8") as f:
+            return f.read(), target_path
+
+    # Check 03_verification_and_handover.md
+    path_03 = os.path.join(target_path, "03_verification_and_handover.md")
+    if os.path.exists(path_03):
+        with open(path_03, "r", encoding="utf-8") as f:
+            content = f.read()
+        # Extract Section 5 (bounded before Section 6 if present)
+        sec5_match = re.search(r"##\s*5\.\s*[^\n]*Handover[^\n]*\n(.*?)(?=\n##\s*6\.|\Z)", content, re.DOTALL | re.IGNORECASE)
+        if sec5_match:
+            sec5 = sec5_match.group(1)
+            opt_b = re.search(r"###\s*Option\s*B[^\n]*\n(.+)$", sec5, re.DOTALL | re.IGNORECASE)
+            if opt_b:
+                return opt_b.group(1).strip(), path_03
+            return sec5.strip(), path_03
+
+    # Check evidence/changelog/
+    changelog_dir = os.path.join(target_path, "evidence/changelog")
+    if os.path.exists(changelog_dir):
+        files = [os.path.join(changelog_dir, f) for f in os.listdir(changelog_dir) if f.endswith(".md")]
+        if files:
+            with open(files[-1], "r", encoding="utf-8") as f:
+                return f.read(), files[-1]
+
+    return None, None
+
+
+def lint_comment(text):
+    issues = []
+
+    # 1. Emoji check
+    emoji_pattern = re.compile(
+        "[\U0001F600-\U0001F64F"  # emoticons
+        "\U0001F300-\U0001F5FF"  # symbols & pictographs
+        "\U0001F680-\U0001F6FF"  # transport & map
+        "\U0001F1E0-\U0001F1FF"  # flags
+        "\U00002702-\U000027B0"
+        "\U000024C2-\U0001F251"
+        "]+", flags=re.UNICODE
+    )
+    emojis_found = emoji_pattern.findall(text)
+    if emojis_found:
+        issues.append({
+            "severity": "FAIL",
+            "rule": "ZERO_EMOJI_RULE",
+            "message": f"Found forbidden emojis ({''.join(set(emojis_found))}). Handover comments must be strictly professional with zero emojis (Rule 4)."
+        })
+
+    # 2. Internal Technical Jargon in Option B
+    tech_patterns = [
+        (r"\b(?:yarn|npm run|pnpm)\b", "CLI runner command"),
+        (r"\b(?:type-check|typecheck|eslint|linter)\b", "Internal compiler/linter check"),
+        (r"\b(?:console\.log|window\.[a-zA-Z0-9_]+)\b", "Raw JavaScript/DOM object reference"),
+        (r"`(?:src|app|theme|assets)/[^`]+`", "Internal source code file path list"),
+        (r"\b(?:100%\s*pass|all\s*tests\s*passed)\b", "Generic self-praise without specific proof")
+    ]
+    for pattern, label in tech_patterns:
+        m = re.search(pattern, text, re.IGNORECASE)
+        if m:
+            issues.append({
+                "severity": "FAIL",
+                "rule": "NO_INTERNAL_JARGON",
+                "message": f"Found internal technical artifact `{m.group(0)}` ({label}). Option B is strictly for QA/Clients — move technical logs to Option A (PR review)."
+            })
+
+    # 3. Vague Link Instruction
+    vague_patterns = [
+        r"\b(?:visit|go to|check)\s+any\s+(?:page|product|link|url)\b",
+        r"\bany\s+product\b"
+    ]
+    for pattern in vague_patterns:
+        m = re.search(pattern, text, re.IGNORECASE)
+        if m:
+            issues.append({
+                "severity": "FAIL",
+                "rule": "SPECIFIC_LINKS_MANDATE",
+                "message": f"Found vague instruction `{m.group(0)}`. Handover MUST specify exact test URLs/SKUs with all data preconditions met."
+            })
+
+    # 4. Forbidden Console Scripting for QA
+    console_instructions = [
+        r"\bopen\s+(?:the\s+)?console\b",
+        r"\btype\s+in\s+console\b",
+        r"\bevaluate\s+in\s+devtools\b",
+        r"\bdecode\s+(?:the\s+)?jwt\b"
+    ]
+    for pattern in console_instructions:
+        m = re.search(pattern, text, re.IGNORECASE)
+        if m:
+            issues.append({
+                "severity": "FAIL",
+                "rule": "NON_TECHNICAL_QA_STEPS",
+                "message": f"Found instruction instructing QA to run scripts: `{m.group(0)}`. Guide QA via visual UI actions or friendly browser extensions (Omnibug, Dataslayer)."
+            })
+
+    # 5. External Dependency without Action Required Block
+    ext_triggers = [r"\bapp\b", r"\badmin\s+setting\b", r"\bmetafield\b", r"\btoggle\b", r"\bthird-party\b"]
+    has_ext = any(re.search(t, text, re.IGNORECASE) for t in ext_triggers)
+    has_action_block = "Action Required from Client" in text or "Action Required" in text
+    if has_ext and not has_action_block:
+        issues.append({
+            "severity": "WARNING",
+            "rule": "CLIENT_ACTION_BLOCK_MISSING",
+            "message": "Comment references apps/settings/metafields but is missing a formal 'Action Required from Client' block to guide PM/Admin configuration."
+        })
+
+    return issues
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Handover Comment Quality Linter")
+    parser.add_argument("target", help="Task directory or path to handover markdown file")
+    parser.add_argument("--json", action="store_true", help="Output JSON")
+
+    args = parser.parse_args()
+    target = os.path.abspath(args.target)
+
+    text, source_file = extract_handover_comment(target)
+    if not text:
+        print(f"Error: Could not locate Section 5 handover comment in {target}", file=sys.stderr)
+        sys.exit(1)
+
+    issues = lint_handover(text) if "lint_handover" in globals() else lint_comment(text)
+    fails = [i for i in issues if i["severity"] == "FAIL"]
+    warnings = [i for i in issues if i["severity"] == "WARNING"]
+
+    verdict = "FAIL" if fails else ("WARNING" if warnings else "PASS")
+
+    if args.json:
+        report = {
+            "source_file": source_file,
+            "verdict": verdict,
+            "total_issues": len(issues),
+            "fails": fails,
+            "warnings": warnings
+        }
+        print(json.dumps(report, indent=2))
+        sys.exit(1 if fails else 0)
+
+    print(f"=== HANDOVER COMMENT QUALITY AUDIT: [{verdict}] ===")
+    print(f"Source: {source_file}\n")
+
+    if not issues:
+        print("[OK] Zero emojis.")
+        print("[OK] Zero internal technical logs or file lists.")
+        print("[OK] Clear, non-technical QA verification steps.")
+        print("\n=> Handover comment is 100% professional and client-ready.")
+        sys.exit(0)
+    else:
+        for idx, issue in enumerate(issues, 1):
+            sev = issue["severity"]
+            print(f"{idx}. [{sev}] {issue['rule']}: {issue['message']}")
+
+        if fails:
+            print("\n=> Action Required: Fix violations before posting to tracker or sharing with client.")
+            sys.exit(1)
+        sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()

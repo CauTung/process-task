@@ -1,0 +1,48 @@
+# Task Orchestration Lifecycle Specification
+version: "2.1"
+phases:
+  - id: 1_discovery
+    name: "Requirements & Canonical Discovery"
+    artifact: "01_requirement.md"
+    mandatory_actions:
+      - "Discover reference live components and extract CSS DNA"
+      - "Establish baseline screenshots of existing live behavior"
+      - "Document non-goals and explicit constraints"
+
+  - id: 2_analysis
+    name: "Architectural Analysis & Estimation"
+    artifact: "02_analysis_and_estimation.md"
+    gate: "Gate 1 - Plan Approval"
+    gate_requirements:
+      - "Exact affected file list defined"
+      - "Blast radius bounded"
+      - "Three-lens estimation breakdown (English, single line per phase)"
+      - "Clear blocking vs non-blocking assumptions declared"
+
+  - id: 3_implementation
+    name: "Surgical Implementation"
+    mandatory_actions:
+      - "Preserve existing conventions and codebase patterns"
+      - "Strict zero-hardcoding of business values"
+      - "Continuous git diff inspection before completing"
+
+  - id: 4_verification
+    name: "Automated & Three-Lens Verification"
+    artifact: "03_verification_and_handover.md"
+    gate: "Gate 2 - Delivery Acceptance"
+    gate_requirements:
+      - "Tier 1 automated checks pass (Build, Lint, Typecheck, Test)"
+      - "Tier 2 machine visual proof captured (Responsive viewports, DOM audit receipt)"
+      - "Deterministic revision fingerprint recorded"
+      - "Three-lens evaluation verified (BA, QA, End-User)"
+      - "Negative and boundary conditions tested"
+
+  - id: 5_feedback_delta
+    name: "Closed-Loop Feedback Triage (On Rework)"
+    artifact: "02_analysis_and_estimation.md (Section 5)"
+    gate: "Feedback Triage Gate"
+    gate_requirements:
+      - "Classify every feedback item into 5 canonical buckets"
+      - "Identify root cause without defensive handwaving"
+      - "Formulate targeted delta plan (no whole-file rewrites)"
+      - "Provide specific regression test links"

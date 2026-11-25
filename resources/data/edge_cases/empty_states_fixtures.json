@@ -1,0 +1,52 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "Standardized Empty State Fixtures for Adversarial QA & Zero-Item State Verification",
+  "empty_cart": {
+    "token": "c1_empty_cart_session_token",
+    "note": null,
+    "attributes": {},
+    "original_total_price": 0,
+    "total_price": 0,
+    "total_discount": 0,
+    "total_weight": 0,
+    "item_count": 0,
+    "currency": "AUD",
+    "items": [],
+    "requires_shipping": false
+  },
+  "empty_search_results": {
+    "query": "zzz_non_existent_search_query_12345",
+    "total_count": 0,
+    "results_count": 0,
+    "results": [],
+    "suggested_terms": [
+      "shoes",
+      "boots",
+      "knitwear"
+    ]
+  },
+  "empty_collection_filtered": {
+    "collection_handle": "mens-footwear",
+    "active_filters": [
+      {
+        "label": "Size",
+        "value": "52 EU"
+      },
+      {
+        "label": "Color",
+        "value": "Fluorescent Yellow"
+      }
+    ],
+    "products_count": 0,
+    "products": []
+  },
+  "pagination_out_of_bounds": {
+    "current_page": 99,
+    "total_pages": 4,
+    "page_size": 24,
+    "total_items": 92,
+    "has_next": false,
+    "has_previous": true,
+    "items": []
+  }
+}
