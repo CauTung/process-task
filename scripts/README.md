@@ -8,14 +8,16 @@ Modular, deterministic utility scripts supporting the 3-lens execution and verif
 
 ```text
 scripts/
-├── pt.py             # Unified CLI orchestrator (init, check-local, check-ui, handover)
+├── pt.py             # Unified CLI orchestrator (init, check-local, check-ui, check-perf, check-api, check-db, handover, restore)
 ├── syntax/           # Template syntax & markup AST linters (Liquid, Handlebars, etc.)
-├── visual/           # Visual regression, responsive screenshots, CSS DNA & .browser/ CDP helper
-├── security/         # Blast radius audit, credential leak detection & path governance
-├── network/          # API & cache contract validation, HTTP headers & JSON Schema verification
-├── governance/       # Task lifecycle, scaffolding, health auditing, handover linter & toolchain detection
+├── visual/           # Visual regression, Web Vitals/leak CDP profiler, responsive screenshots & CSS DNA
+├── perf/             # Multi-layer performance & leak profiler (Web, CLI/Docker bench, bundle/image delta, container stats)
+├── data/             # Zero-downtime DB migration lock analyzer, read-only EXPLAIN ANALYZE & pool/lock health
+├── security/         # Blast radius audit, credential leak detection & stack-agnostic diff risk scanner
+├── network/          # REST/GraphQL contract, breaking-change diff, auth guard & burst load testing
+├── governance/       # Task lifecycle, Docker health, scaffolding, health auditing, handover linter & toolchain detection
 ├── git/              # Git branch preflight, working diff fingerprinting & repository hygiene
-└── runners/          # Unified multi-stage execution pipelines (Tier 1 local health runner)
+└── runners/          # Unified multi-stage execution pipelines (Docker-aware, multi-stack Tier 1 runner)
 ```
 
 ---
@@ -33,38 +35,48 @@ Dedicated to static syntax parsing, tag balancing, and schema validation across 
 
 ### 2. `visual/` (Visual & Aesthetic Verification)
 Automated visual QA, headless Chrome CDP automation, and visual regression detection.
+- [`check_ui_bundle.js`](visual/check_ui_bundle.js) + [`_cdp_helper.js`](visual/_cdp_helper.js): Primary **Dual-Fresh** CDP verification engine (independent Mobile `375px` + Desktop `1440px` loads, 1-shot remote receipt, `click`/`hover`/`press`/`scroll-y` actions, `--expect-visible`/`--expect-hidden`/`--assert-scroll-preserved`/`--assert-no-reload`/`--expect-event`, passive CLS, multi-URL Batch Sweep, and Auto Live Baseline Diff).
+- [`audit_web_vitals.js`](visual/audit_web_vitals.js): CDP Core Web Vitals & leak profiler (warmup + N-run `p50/p95/CV%` for TTFB/FCP/LCP/CLS/TBT, render-blocking & duplicate requests, before/after live delta, and `K`-cycle GC heap/DOM/event-listener leak detection).
 - [`assert_runtime_geometry.js`](visual/assert_runtime_geometry.js): Spatial geometry & runtime defect assertion engine (derived from the real-world case study where code is deployed to remote but still breaks at runtime). Asserts relative vertical order (`--order "selA above selB"`), row packing without premature wrapping (`--nowrap "items" --count N`), single-line badge text (`--single-line "badge"`), and executes Dual-Context sweeps across mobile (375px) and desktop (1440px) to catch cross-viewport side-effects.
-- [`audit_ui_page.js`](visual/audit_ui_page.js): Audits horizontal overflow (X scroll leaks), broken images, distorted aspect ratios, touch target sizing ($\ge 44\text{px}$), and unhandled JS errors. Supports component-scoped auditing via `--selector`.
+- [`audit_ui_page.js`](visual/audit_ui_page.js): Audits horizontal overflow (X scroll leaks), broken images, broken videos, distorted aspect ratios, touch target sizing ($\ge 44\text{px}$), and console errors. Supports component-scoped auditing via `--selector`.
 - [`capture_responsive_viewports.sh`](visual/capture_responsive_viewports.sh): Captures responsive snapshots across mobile (360px–430px), tablet (768px), and desktop (1440px) using declarative presets from `presets/responsive_viewports.json`.
 - [`diff_visual_snapshots.py`](visual/diff_visual_snapshots.py): Computes pixel-level mismatch percentages between baseline and candidate screenshots, highlights bounding boxes of layout shifts, and creates side-by-side tri-panel proof images.
 - [`sanitize_browser_session.js`](visual/sanitize_browser_session.js): Purges preview cookies (`preview_theme_id`), asserts live theme role (`role === "main"`), clears session storage, and dismisses obstructing cookie banners or popups before capturing clean visual proof.
 - [`extract_reference_styles.js`](visual/extract_reference_styles.js): Inspects live canonical UI components via Chrome CDP and extracts computed typography, spacing, dimensions, and colors for DNA Anchoring.
 
-### 3. `security/` (Security & Blast Radius Governance)
-Guards against repository pollution, secret leaks, and unapproved core modifications.
-- [`audit_blast_radius.py`](security/audit_blast_radius.py): Pre-check Gate 2 auditor. Scans working diff for API tokens, secret keys, passwords, and private certificates based on `config/security_rules.json`. Verifies modified files against planned files in Section 3 of `02_analysis_and_estimation.md`.
+### 3. `perf/` & `data/` (Performance, Memory & Database Safety)
+Stack-agnostic, Docker-first performance benchmarking and zero-downtime database safety gates.
+- [`audit_performance.py`](perf/audit_performance.py): Orchestrates browser Web Vitals/leak profiling (`--url`), host or Docker service CLI micro-benchmarking (`--cmd`, `--baseline-cmd`, `--docker-service`), bundle/artifact/Docker image size diffing (`--bundle`, `--artifact`, `--docker-image`), and Docker container CPU/RAM/PID burst profiling (`--docker-stats`, `--burst-url`).
+- [`audit_db_safety.py`](data/audit_db_safety.py): Audits SQL/Prisma migrations for zero-downtime lock hazards, runs strictly read-only `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` inside auto-detected Docker Postgres/MySQL/MariaDB or SQLite databases, and checks live connection pool saturation & lock waits (`--db-health`).
 
-### 4. `network/` (API & Cache Contracts)
+### 4. `security/` (Security, Diff Quality & Blast Radius Governance)
+Guards against repository pollution, secret leaks, unapproved core modifications, and common runtime anti-patterns.
+- [`audit_blast_radius.py`](security/audit_blast_radius.py): Pre-check Gate 2 auditor. Scans working diff for API tokens, secret keys, passwords, and private certificates based on `config/security_rules.json`. Verifies modified files against planned files in Sections 1–3 of `02_analysis_and_estimation.md` (with multi-repo prefix matching).
+- [`audit_diff_quality.py`](security/audit_diff_quality.py): Stack-agnostic `+`-line diff risk scanner catching SQL string interpolation, shell injection, N+1 I/O in loops, missing HTTP timeouts, swallowed exceptions, sync I/O in handlers, and `SELECT *` (supports `pt-ignore` suppression).
+
+### 5. `network/` (API, GraphQL & Cache Contracts)
 Automated assertions for backend APIs, microservices, and CDN edge caching.
 - [`probe_remote_receipt.py`](network/probe_remote_receipt.py): Task-scoped Remote Preview & CDN Cache Probe Gatekeeper. Analyzes git diff, extracts modified assets or template DOM markers, polls remote preview with cache-busting headers (max 30s with smart backoff), asserts theme ID matching, and ensures clean preview sessions before visual verification.
-- [`audit_api_contract.py`](network/audit_api_contract.py): Executes HTTP/REST/GraphQL requests, asserts status codes, latency thresholds, CDN cache headers (`cf-cache-status`, `age`), and payload schema compliance against `schemas/api_receipt.schema.json`.
+- [`audit_api_contract.py`](network/audit_api_contract.py): Executes REST/GraphQL requests with dot-path field assertions (`--expect-field`), deep JSON breaking-change diffing (`--baseline-url`/`--baseline-json`), adversarial auth & stack-trace leak probing (`--probe-auth-guard`), AuthZ/IDOR role matrix (`--auth-matrix`), Barrier race-condition hammer (`--race-once`), concurrent burst latency (`p50/p95/p99` + auto warmup), CDN cache checks, and secret header redaction.
+- [`diff_gtm_containers.py`](network/diff_gtm_containers.py): Extracts and diffs embedded GTM `resource` JSON (DataLayer variables, Custom JS, tag events) between Live and Staging containers to prevent staging-pass / production-fail tracking mismatches.
 
-### 5. `governance/` (Task Lifecycle & Handover Auditing)
-Orchestration of canonical task files (`01`, `02`, `03`), project discovery, and quality gates.
+### 6. `governance/` (Task Lifecycle, Docker Health & Handover Auditing)
+Orchestration of canonical task files (`01`, `02`, `03`), project discovery, Docker stack health, and quality gates.
+- [`audit_docker_health.py`](governance/audit_docker_health.py): Read-only Docker container inspector catching `OOMKilled`, `unhealthy`, restart loops, non-zero exits, and crash signatures in recent container logs.
 - [`detect_toolchain.py`](governance/detect_toolchain.py): Instantly detects framework (Shopify, BigCommerce, Next.js, Nuxt, Laravel, etc.), package manager, recommended build/lint/test commands, and deploy archetypes in $<15\text{ms}$.
 - [`audit_task_health.py`](governance/audit_task_health.py): Evaluates task completion, canonical file hygiene, evidence veracity, and status synchronization.
 - [`lint_handover.py`](governance/lint_handover.py): Validates QA/Client handover comments against skill conventions (zero emoji, non-technical steps, specific test links, action required blocks).
 - [`scaffold_task.sh`](governance/scaffold_task.sh): Bootstraps task directory tree and canonical templates (`01_requirement.md`, `02_analysis_and_estimation.md`, `03_verification_and_handover.md`).
 - [`triage_feedback.py`](governance/triage_feedback.py): Ingests stakeholder feedback items and generates structured Delta Plans conforming to `schemas/feedback_ledger.schema.json`.
 
-### 6. `git/` (Git Preflight & Diff Integrity)
+### 7. `git/` (Git Preflight & Diff Integrity)
 Ensures repository safety and reproducible verification state.
 - [`diff_fingerprint.sh`](git/diff_fingerprint.sh): Generates a deterministic revision hash combining the base git commit and SHA-256 of all unstaged, staged, and untracked changes.
 - [`git_preflight.sh`](git/git_preflight.sh): Validates working branch alignment, upstream sync, and working directory cleanliness before development begins.
 
-### 7. `runners/` (Execution Pipelines)
+### 8. `runners/` (Execution Pipelines)
 Unified runners combining multiple checks into standard verification gates.
-- [`verify_tier1.sh`](runners/verify_tier1.sh): Executes local build, linter, type-check, tests, and syntax verification (`scripts/syntax/lint_template_syntax.py`), formatting outputs for Section 2 of `03_verification_and_handover.md`.
+- [`verify_tier1.sh`](runners/verify_tier1.sh): Multi-stack, Docker-aware (`--docker-service`) local quality gate running build, linter, type-check, unit tests (Node/TS, PHP, Python, Go, Rust, Dart/Flutter), template syntax lint, diff quality scan, and read-only Docker health audit.
 
 ---
 

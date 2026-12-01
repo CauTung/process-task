@@ -50,6 +50,7 @@ mkdir -p "$TASK_DIR/evidence/probes"
 mkdir -p "$TASK_DIR/evidence/attempts"
 mkdir -p "$TASK_DIR/evidence/changelog"
 mkdir -p "$TASK_DIR/evidence/sync"
+mkdir -p "$TASK_DIR/evidence/user_inputs"
 mkdir -p "$TASK_DIR/images"
 mkdir -p "$TASK_DIR/attachments"
 

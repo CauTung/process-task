@@ -38,6 +38,22 @@ If at any point during investigation, coding, or testing, a task triaged as `FAS
 4. **Blast Radius Optimization**: Challenge whether the change can be achieved with a smaller diff or scoped helper without altering shared base templates.
 5. **Multi-Persona Criteria Audit (Anti-Happy-Path Gate)**: Verify `01` covers task-relevant BA, Adversarial QA, and End-User criteria. If only developer happy-path scenarios exist, return `NEEDS FIX: Superficial Acceptance Criteria` and specify missing edge cases.
 
+### Staff-Level Reasoning Protocol (Mandatory for `DEEP` / `CRITICAL` / Multi-Repo Tasks)
+Before locking an implementation plan on complex, multi-repo, or stateful domains, explicitly resolve these 3 dimensions in `02_analysis_and_estimation.md`:
+
+1. **Source-of-Truth & Cross-Env Drift Audit**:
+   - Establish the workspace's **Truth Hierarchy** (approved feature/ADR docs > newest code > historical/superseded docs). Check whether newer ADRs supersede legacy terms or architecture diagrams before trusting a spec.
+   - Audit **Out-of-Git & Staging-vs-Prod Parity**: verify external runtime surfaces (GTM/Analytics containers, CMS/Admin Script Managers, IAM/roles, feature flags, seed data) and unmerged staging branches so a staging pass cannot mask a production contract mismatch.
+2. **4 Non-Negotiable Invariant Pillars**:
+   - **State Machine & Sentinel/Failure Boundaries**: Explicitly separate expected domain states (e.g. `404` guest/not-found) from transient faults (`5xx`/timeout/network error) and legacy sentinel values (`"0"`, `""`, `undefined`). Specify which paths MUST **fail-closed**.
+   - **Concurrency, Lock Ordering & Idempotency**: When mutations touch shared inventory, bookings, quotas, or orders, define deterministic lock ordering (prevent deadlocks), optimistic-lock guards (`409` on stale state), and idempotency across simultaneous requests, double-clicks, page reloads (`F5`), and webhook retries (`pt.py check-api --race-once`).
+   - **AuthZ & Ownership Matrix**: Specify expected behavior across `Unauthenticated (401)`, `Wrong Role (403 pre-validation)`, `Foreign Owner / Cross-Tenant (404/403 IDOR, non-leaking)`, and hierarchical permission levels (`pt.py check-api --auth-matrix`).
+   - **Hidden System Bounds**: Check implicit third-party API pagination caps (e.g. `limit=10`), UTC storage vs local business-day/timezone cutoffs (midnight boundaries), and DOM event bubbling traps (`stopPropagation` requiring capture listeners).
+3. **3-Tier Certification Ladder (Never Conflate Levels)**:
+   - **Tier 1 (Static/Unit)**: `typecheck` + `lint` + `build` + unit tests. *Does NOT prove runtime boot or ESM/SSR context integrity.*
+   - **Tier 2 (Real-Process Runtime Smoke)**: Boot the actual server/container/entrypoint and verify real HTTP/DB/auth behavior.
+   - **Tier 3 (Design-Oracle Parity & Boundary Breakpoints)**: When an approved design prototype/Storybook/Figma exists, verify computed CSS tokens (`--oracle-url`) and adjacent media-query boundary widths (`--breakpoints 640,641,900,901,1100,1101`) — passing "no overflow" on 390/1440px alone does NOT certify visual parity.
+
 ### Output & Status Cycle
 - Status cycle: `NOT RUN` → `IN PROGRESS` → `NEEDS FIX` → `PASS (Audited by Subagent — CRITICAL)` | `PASS (Self-Audited with Machine Trace — DEEP)` (or `BLOCKED — No Subagent Support`).
 - Every critique MUST cite **exact file path, line number, and failure scenario**.

@@ -6,7 +6,11 @@
 #   pt.py init <TASK_ID_OR_PATH> [--repo DIR] [--epic] [--et-only] [--json]
 #   pt.py check-local <TASK_ID_OR_PATH> [--repo DIR]
 #   pt.py check-ui <TASK_ID_OR_PATH> <URL> [OPTIONS]
+#   pt.py check-perf <TASK_ID_OR_PATH> [OPTIONS]
+#   pt.py check-api <TASK_ID_OR_PATH> --url <URL> [OPTIONS]
+#   pt.py check-db <TASK_ID_OR_PATH> [OPTIONS]
 #   pt.py handover <TASK_ID_OR_PATH> [--out FILE]
+#   pt.py restore <TASK_ID_OR_PATH> [--repo DIR] [--force]
 # ==============================================================================
 
 import argparse
@@ -14,12 +18,14 @@ import glob
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 SKILL_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, ".."))
+ARCHIVE_ROOT = os.path.expanduser(os.environ.get("PT_ARCHIVE_DIR") or "~/.gemini/task-archive")
 
 
 def script_path(*parts):
@@ -89,13 +95,169 @@ def infer_repo_dir(task_dir, explicit_repo=None):
     return os.getcwd()
 
 
+def resolve_repo_dirs(task_dir, explicit_repo=None):
+    """Resolve target git repo(s) for single-repo or multi-repo workspaces."""
+    if explicit_repo:
+        return [os.path.abspath(explicit_repo)]
+    base_root = infer_repo_dir(task_dir, None)
+    if os.path.isdir(os.path.join(base_root, ".git")):
+        return [base_root]
+
+    try:
+        subrepos = sorted(
+            os.path.join(base_root, d)
+            for d in os.listdir(base_root)
+            if not d.startswith(".") and os.path.isdir(os.path.join(base_root, d, ".git"))
+        )
+    except Exception:
+        subrepos = []
+    if not subrepos:
+        return [base_root]
+
+    task_id = os.path.basename(os.path.abspath(task_dir))
+    active = []
+    for sr in subrepos:
+        br = run_cmd(["git", "-C", sr, "branch", "--show-current"])
+        st = run_cmd(["git", "-C", sr, "status", "--porcelain"])
+        has_real_dirty = any(
+            line[3:].strip() and not any(line[3:].strip().startswith(p) for p in ("tasks/", ".browser", ".agents/", ".gemini/"))
+            for line in st.stdout.splitlines() if line.strip()
+        )
+        if (br.returncode == 0 and br.stdout.strip() == task_id) or has_real_dirty:
+            active.append(sr)
+    if active:
+        return active
+
+    # Fallback: read Target Project/Folder & declared subrepo paths from 01/02
+    hinted = []
+    doc_text = ""
+    for fn in ("01_requirement.md", "02_analysis_and_estimation.md"):
+        fp = os.path.join(task_dir, fn)
+        if os.path.isfile(fp):
+            try:
+                doc_text += open(fp, encoding="utf-8", errors="ignore").read() + "\n"
+            except Exception:
+                pass
+    for sr in subrepos:
+        name = os.path.basename(sr)
+        if re.search(rf"(?:Target Project/Folder\*{0,2}\s*:\s*`?|/|`){re.escape(name)}(?:/|`|\b)", doc_text):
+            hinted.append(sr)
+    if hinted:
+        return hinted
+
+    return [base_root]
+
+
 def run_cmd(cmd, cwd=None, check=False):
     return subprocess.run(cmd, cwd=cwd, text=True, capture_output=True, check=check)
+
+
+def get_archive_dir(repo_dir, task_dir):
+    # Always anchor archive key to workspace root owning tasks/ so subrepo --repo flags don't split archives
+    ws_root = infer_repo_dir(task_dir, None)
+    repo_abs = os.path.abspath(ws_root if os.path.isdir(os.path.join(ws_root, "tasks")) else repo_dir)
+    task_abs = os.path.abspath(task_dir)
+    repo_slug = os.path.basename(repo_abs) or "default"
+    tasks_base = os.path.join(repo_abs, "tasks")
+    try:
+        rel = os.path.relpath(task_abs, tasks_base)
+        if rel.startswith(".."):
+            rel = os.path.basename(task_abs)
+    except Exception:
+        rel = os.path.basename(task_abs)
+    return os.path.join(ARCHIVE_ROOT, repo_slug, rel)
+
+
+def mirror_task_to_archive(task_dir, repo_dir):
+    """Fast incremental one-way backup of tasks/<TASK_ID>/ to ~/.gemini/task-archive/<repo>/<TASK_ID>/."""
+    if os.environ.get("PT_DISABLE_ARCHIVE") == "1" or not os.path.isdir(task_dir):
+        return None
+    try:
+        dst_root = get_archive_dir(repo_dir, task_dir)
+        copied = 0
+        for root, dirs, files in os.walk(task_dir):
+            dirs[:] = [d for d in dirs if d not in (".git", "__pycache__", "node_modules")]
+            rel_root = os.path.relpath(root, task_dir)
+            dst_dir = dst_root if rel_root == "." else os.path.join(dst_root, rel_root)
+            os.makedirs(dst_dir, exist_ok=True)
+            for fname in files:
+                if fname == ".DS_Store":
+                    continue
+                src_f = os.path.join(root, fname)
+                dst_f = os.path.join(dst_dir, fname)
+                if not os.path.isfile(src_f):
+                    continue
+                try:
+                    s_st = os.stat(src_f)
+                    if os.path.exists(dst_f):
+                        d_st = os.stat(dst_f)
+                        if d_st.st_size == s_st.st_size and int(d_st.st_mtime) == int(s_st.st_mtime):
+                            continue
+                    shutil.copy2(src_f, dst_f)
+                    copied += 1
+                except Exception:
+                    pass
+        return {"archive_dir": dst_root, "copied": copied}
+    except Exception:
+        return None
+
+
+def scan_workspace_repos_drift(workspace_root):
+    """Read-only multi-repo drift scan: branch, dirty count, and unmerged staging/dev commits vs main/master."""
+    if not workspace_root or not os.path.isdir(workspace_root):
+        return []
+    skip = {"tasks", ".browser", "worktrees", ".worktrees", "backups", "node_modules", "tmp", "output", ".git"}
+    repos = []
+    try:
+        entries = sorted(os.listdir(workspace_root))
+    except OSError:
+        return []
+    for name in entries:
+        if name in skip or name.startswith("."):
+            continue
+        p = os.path.join(workspace_root, name)
+        if os.path.isdir(p) and os.path.exists(os.path.join(p, ".git")):
+            repos.append((name, p))
+    if len(repos) < 2:
+        return []
+    out = []
+    for name, p in repos:
+        br = run_cmd(["git", "-C", p, "rev-parse", "--abbrev-ref", "HEAD"])
+        branch = br.stdout.strip() if br.returncode == 0 else "?"
+        st = run_cmd(["git", "-C", p, "status", "--porcelain"])
+        dirty = len([l for l in st.stdout.splitlines() if l.strip()]) if st.returncode == 0 else 0
+        # Detect unmerged staging/development commits relative to main/master
+        base_ref = None
+        for cand in ("origin/main", "origin/master", "main", "master"):
+            if run_cmd(["git", "-C", p, "rev-parse", "--verify", "--quiet", cand]).returncode == 0:
+                base_ref = cand
+                break
+        unmerged = []
+        if base_ref:
+            for stg in ("origin/staging", "origin/development"):
+                if run_cmd(["git", "-C", p, "rev-parse", "--verify", "--quiet", stg]).returncode == 0:
+                    cnt = run_cmd(["git", "-C", p, "rev-list", "--count", f"{base_ref}..{stg}"])
+                    if cnt.returncode == 0 and cnt.stdout.strip().isdigit() and int(cnt.stdout.strip()) > 0:
+                        unmerged.append(f"{stg.split('/')[-1]}+{cnt.stdout.strip()}")
+        out.append({"repo": name, "branch": branch, "dirty": dirty, "unmerged_staging": unmerged})
+    return out
 
 
 def cmd_init(args):
     task_dir = resolve_task_dir(args.task, repo_hint=args.repo, allow_create=True)
     repo_dir = infer_repo_dir(task_dir, args.repo)
+
+    # Check if an archive exists before scaffolding an empty/missing task dir
+    archive_dir = get_archive_dir(repo_dir, task_dir)
+    pre_existing_docs = [
+        f for f in ("01_requirement.md", "02_analysis_and_estimation.md", "03_verification_and_handover.md")
+        if os.path.isfile(os.path.join(task_dir, f))
+    ]
+    archive_available = (
+        not pre_existing_docs
+        and os.path.isdir(archive_dir)
+        and any(os.path.isfile(os.path.join(archive_dir, f)) for f in ("01_requirement.md", "02_analysis_and_estimation.md", "03_verification_and_handover.md"))
+    )
 
     scaffold_cmd = ["bash", script_path("governance", "scaffold_task.sh"), task_dir]
     if args.epic:
@@ -153,46 +315,101 @@ def cmd_init(args):
         print(f"Docs Present  : {', '.join(existing_docs) or 'None'}")
         print(f"Pending FB    : {len(pending_items)} item(s) in feedback_ledger.json")
         if toolchain:
-            print(f"Toolchain     : {toolchain.get('framework', 'unknown')} | {toolchain.get('package_manager', 'n/a')} | archetype={toolchain.get('archetype', 'n/a')}")
-            if toolchain.get("build_command") or toolchain.get("lint_command"):
-                print(f"Commands      : build=`{toolchain.get('build_command')}` lint=`{toolchain.get('lint_command')}` test=`{toolchain.get('test_command')}`")
+            arch = toolchain.get("deployment_archetype") or toolchain.get("archetype") or "n/a"
+            print(f"Toolchain     : {toolchain.get('framework', 'unknown')} | {toolchain.get('package_manager', 'n/a')} | archetype={arch}")
+            t1 = toolchain.get("tier1_commands") or {}
+            b_cmd = t1.get("build") or toolchain.get("build_command")
+            l_cmd = t1.get("lint") or toolchain.get("lint_command")
+            t_cmd = t1.get("test") or toolchain.get("test_command")
+            if b_cmd or l_cmd or t_cmd:
+                print(f"Commands      : build=`{b_cmd}` lint=`{l_cmd}` test=`{t_cmd}`")
+            sub = toolchain.get("subprojects") or {}
+            if sub:
+                print(f"Subprojects   : {', '.join(sorted(sub.keys()))}")
+        if archive_available:
+            print(f"[Archive Notice] Backup found at {archive_dir}. Run `python3 scripts/pt.py restore {args.task} --repo {repo_dir} --force` to recover prior docs/evidence.")
+        ws_drift = scan_workspace_repos_drift(repo_dir)
+        if ws_drift:
+            print("Multi-Repo Drift Map:")
+            for r in ws_drift:
+                unm = f" | unmerged={','.join(r['unmerged_staging'])}" if r["unmerged_staging"] else ""
+                print(f"  - {r['repo']}: branch={r['branch']} | dirty={r['dirty']}{unm}")
         if sc_res.stdout.strip():
             print("\n" + sc_res.stdout.strip())
+    if not archive_available:
+        mirror_task_to_archive(task_dir, repo_dir)
     return 0 if sc_res.returncode == 0 else sc_res.returncode
 
 
 def cmd_check_local(args):
     task_dir = resolve_task_dir(args.task, repo_hint=args.repo)
-    repo_dir = infer_repo_dir(task_dir, args.repo)
+    repo_dirs = resolve_repo_dirs(task_dir, args.repo)
     if not os.path.isdir(task_dir):
         print(f"Error: Task directory not found: {task_dir}", file=sys.stderr)
         return 1
 
     os.makedirs(os.path.join(task_dir, "evidence", "probes"), exist_ok=True)
-    blast_out = os.path.join(task_dir, "evidence", "probes", "blast_radius_receipt.json")
-
-    t1 = run_cmd(["bash", script_path("runners", "verify_tier1.sh"), repo_dir], cwd=repo_dir)
-    br = run_cmd([sys.executable, script_path("security", "audit_blast_radius.py"), task_dir, repo_dir, "--output", blast_out], cwd=repo_dir)
-    fp = run_cmd(["bash", script_path("git", "diff_fingerprint.sh"), repo_dir], cwd=repo_dir)
+    all_ok = True
+    multi = len(repo_dirs) > 1
 
     print("=== PT CHECK-LOCAL SUMMARY ===")
-    print(t1.stdout.strip())
-    if t1.stderr.strip():
-        print(t1.stderr.strip(), file=sys.stderr)
-    print("\n--- Blast Radius Audit ---")
-    print(br.stdout.strip())
-    if br.stderr.strip():
-        print(br.stderr.strip(), file=sys.stderr)
-    print("\n--- Diff Fingerprint ---")
-    print(fp.stdout.strip())
+    ws_root = infer_repo_dir(task_dir, args.repo)
+    ws_drift = scan_workspace_repos_drift(ws_root)
+    if ws_drift:
+        print("--- Multi-Repo Branch & Staging Parity ---")
+        for r in ws_drift:
+            unm = f" | unmerged_vs_main={','.join(r['unmerged_staging'])}" if r["unmerged_staging"] else ""
+            print(f"  - {r['repo']}: branch={r['branch']} | dirty={r['dirty']}{unm}")
+    for idx, repo_dir in enumerate(repo_dirs):
+        repo_name = os.path.basename(repo_dir)
+        blast_name = f"blast_radius_receipt_{repo_name}.json" if multi else "blast_radius_receipt.json"
+        blast_out = os.path.join(task_dir, "evidence", "probes", blast_name)
 
-    all_ok = (t1.returncode == 0) and (br.returncode == 0)
+        t1_cmd = ["bash", script_path("runners", "verify_tier1.sh"), repo_dir]
+        if getattr(args, "docker_service", None):
+            t1_cmd += ["--docker-service", args.docker_service]
+        t1 = run_cmd(t1_cmd, cwd=repo_dir)
+        br = run_cmd([sys.executable, script_path("security", "audit_blast_radius.py"), task_dir, repo_dir, "--output", blast_out], cwd=repo_dir)
+        fp = run_cmd(["bash", script_path("git", "diff_fingerprint.sh"), repo_dir], cwd=repo_dir)
+
+        if multi or repo_dir != infer_repo_dir(task_dir, args.repo):
+            print(f"\n[Target Repo {idx + 1}/{len(repo_dirs)}: {repo_dir}]")
+        print(t1.stdout.strip())
+        if t1.stderr.strip():
+            print(t1.stderr.strip(), file=sys.stderr)
+        print("\n--- Blast Radius Audit ---")
+        print(br.stdout.strip())
+        if br.stderr.strip():
+            print(br.stderr.strip(), file=sys.stderr)
+        print("\n--- Diff Fingerprint ---")
+        print(fp.stdout.strip())
+
+        if t1.returncode != 0 or br.returncode != 0:
+            all_ok = False
+
+    mirror_task_to_archive(task_dir, repo_dirs[0])
     return 0 if all_ok else 1
+
+
+def resolve_task_or_repo_file(raw_path, task_dir, repo_dir):
+    if not raw_path:
+        return None
+    if os.path.isabs(raw_path) and os.path.exists(raw_path):
+        return raw_path
+    for candidate in (
+        raw_path,
+        os.path.join(task_dir, raw_path),
+        os.path.join(task_dir, "evidence", "probes", raw_path),
+        os.path.join(repo_dir, raw_path),
+    ):
+        if os.path.exists(candidate):
+            return os.path.abspath(candidate)
+    return os.path.abspath(os.path.join(task_dir, raw_path)) if not os.path.isabs(raw_path) else raw_path
 
 
 def cmd_check_ui(args):
     task_dir = resolve_task_dir(args.task, repo_hint=args.repo)
-    repo_dir = infer_repo_dir(task_dir, args.repo)
+    repo_dir = resolve_repo_dirs(task_dir, args.repo)[0]
     if not os.path.isdir(task_dir):
         print(f"Error: Task directory not found: {task_dir}", file=sys.stderr)
         return 1
@@ -202,110 +419,153 @@ def cmd_check_ui(args):
     os.makedirs(probes_dir, exist_ok=True)
     os.makedirs(shots_dir, exist_ok=True)
 
-    host = (urlparse(args.url).hostname or "").lower()
+    resolved_urls_file = resolve_task_or_repo_file(args.urls_file, task_dir, repo_dir) if args.urls_file else None
+    raw_urls = ([args.url] if args.url else []) + list(args.url_list or [])
+    if resolved_urls_file and os.path.isfile(resolved_urls_file):
+        for line in open(resolved_urls_file, encoding="utf-8", errors="ignore"):
+            clean = line.strip()
+            if clean and not clean.startswith("#") and clean not in raw_urls:
+                raw_urls.append(clean)
+    if not raw_urls:
+        print("Error: Provide a target <URL>, repeatable --url, or --urls-file.", file=sys.stderr)
+        return 1
+
+    primary_url = raw_urls[0]
+    parsed_url = urlparse(primary_url)
+    host = (parsed_url.hostname or "").lower()
     is_local = host in ("localhost", "127.0.0.1", "0.0.0.0")
+    qs = parse_qs(parsed_url.query)
+    url_theme_id = (qs.get("preview_theme_id") or [None])[0]
+    mode = args.mode or ("preview" if (url_theme_id or args.theme_id) else "live")
+    theme_id = args.theme_id or (url_theme_id if mode == "preview" else None)
 
-    # 1. Remote Deployment Gatekeeper
+    ac_label = args.label if (args.label and args.ac == "ui") else args.ac
+
+    # Extract git-diff probe markers in-process (zero extra subprocess, ~20ms)
+    probe_targets = {"assets": [], "template_markers": [], "modified_files": []}
     if not args.skip_probe and not is_local:
-        print("[1/4] Remote Deployment Receipt Probe...")
-        probe_cmd = [
-            sys.executable,
-            script_path("network", "probe_remote_receipt.py"),
-            args.url,
-            "--repo", repo_dir,
-            "--task-dir", task_dir,
-            "--json",
-        ]
-        pr = run_cmd(probe_cmd, cwd=repo_dir)
-        receipt_path = os.path.join(probes_dir, "remote_receipt.json")
-        if pr.stdout.strip():
-            with open(receipt_path, "w", encoding="utf-8") as f:
-                f.write(pr.stdout)
-        if pr.returncode != 0:
-            print(pr.stdout.strip())
-            print(pr.stderr.strip(), file=sys.stderr)
-            print("STOPPED: Remote Deployment Gate failed. Mark PRE-CHECK PASS (Pending Remote Deploy).")
-            return pr.returncode
-        print(f"  [OK] Remote receipt saved -> {receipt_path}")
-    else:
-        print("[1/4] Remote Deployment Receipt Probe: SKIPPED (local URL or --skip-probe)")
+        try:
+            net_dir = script_path("network")
+            if net_dir not in sys.path:
+                sys.path.insert(0, net_dir)
+            import probe_remote_receipt as pr_mod
+            base_branch = pr_mod.detect_base_branch(repo_dir)
+            probe_targets = pr_mod.extract_task_diff_targets(repo_dir, base_branch, task_dir=task_dir)
+        except Exception:
+            pass
 
-    cdp_args = ["--repo", repo_dir]
-    if args.cdp:
-        cdp_args += ["--cdp", args.cdp]
+    receipt_path = os.path.join(probes_dir, "remote_receipt.json")
+    audit_out = os.path.join(probes_dir, f"ui_audit_{args.round}_{ac_label}.json")
 
-    # 2. Clean Session & Zero-Ghost-Theme Sanitization
-    print("[2/4] Sanitizing Browser Session...")
-    san_cmd = ["node", script_path("visual", "sanitize_browser_session.js"), args.url, "--mode", args.mode] + cdp_args
-    if args.mode == "live":
-        san_cmd.append("--clear-storage")
-    if args.theme_id:
-        san_cmd += ["--theme-id", args.theme_id]
-    sr = run_cmd(san_cmd, cwd=repo_dir)
-    print(sr.stdout.strip())
-    if sr.returncode != 0:
-        print(sr.stderr.strip(), file=sys.stderr)
-        return sr.returncode
-
-    # 3. Multi-Viewport Screenshot Capture
-    print("[3/4] Capturing Responsive Viewports...")
-    cap_cmd = [
-        "bash",
-        script_path("visual", "capture_responsive_viewports.sh"),
-        args.url,
-        shots_dir,
-        args.round,
-        args.ac,
-        args.presets,
-    ] + cdp_args
-    cr = run_cmd(cap_cmd, cwd=repo_dir)
-    print(cr.stdout.strip())
-    if cr.returncode != 0:
-        print(cr.stderr.strip(), file=sys.stderr)
-        return cr.returncode
-
-    # 4. DOM & Aesthetic Audit
-    print("[4/4] Running Automated UI Page Audit (375px)...")
-    audit_out = os.path.join(probes_dir, f"ui_audit_{args.round}_{args.ac}_375.json")
-    aud_cmd = [
+    bundle_cmd = [
         "node",
-        script_path("visual", "audit_ui_page.js"),
-        args.url,
-        "375",
-        "--output", audit_out,
-    ] + cdp_args
+        script_path("visual", "check_ui_bundle.js"),
+        primary_url,
+        "--repo", repo_dir,
+        "--mode", mode,
+        "--shots-dir", shots_dir,
+        "--round", args.round,
+        "--ac", ac_label,
+        "--presets", args.presets,
+        "--audit-out", audit_out,
+        "--remote-receipt", receipt_path,
+        "--probe-targets", json.dumps(probe_targets),
+    ]
+    for extra_u in raw_urls[1:]:
+        bundle_cmd += ["--url", extra_u]
+    if args.label:
+        bundle_cmd += ["--label", args.label]
+    if theme_id:
+        bundle_cmd += ["--theme-id", str(theme_id)]
+    if args.skip_probe or is_local:
+        bundle_cmd.append("--skip-probe")
+    if args.cdp:
+        bundle_cmd += ["--cdp", args.cdp]
     if args.selector:
-        aud_cmd += ["--selector", args.selector]
-    ar = run_cmd(aud_cmd, cwd=repo_dir)
-    if ar.returncode != 0:
-        print(ar.stdout.strip())
-        print(ar.stderr.strip(), file=sys.stderr)
-        return ar.returncode
-    print(f"  [OK] UI audit receipt saved -> {audit_out}")
+        bundle_cmd += ["--selector", args.selector]
+    if args.strict_a11y:
+        bundle_cmd.append("--strict-a11y")
+    if args.strict_console:
+        bundle_cmd.append("--strict-console")
+    if args.single_load:
+        bundle_cmd.append("--single-load")
+    if args.viewport:
+        bundle_cmd += ["--viewport", str(args.viewport)]
+    if args.breakpoints:
+        bundle_cmd += ["--breakpoints", args.breakpoints]
+    for act in (args.action or []):
+        bundle_cmd += ["--action", act]
+    for act in (args.mobile_action or []):
+        bundle_cmd += ["--mobile-action", act]
+    for act in (args.desktop_action or []):
+        bundle_cmd += ["--desktop-action", act]
+    if args.flow:
+        resolved_flow = resolve_task_or_repo_file(args.flow, task_dir, repo_dir)
+        bundle_cmd += ["--flow", resolved_flow]
+    if args.action_viewport:
+        bundle_cmd += ["--action-viewport", str(args.action_viewport)]
+    if args.assert_no_reload:
+        bundle_cmd.append("--assert-no-reload")
+    if args.assert_scroll_preserved:
+        bundle_cmd.append("--assert-scroll-preserved")
+    if args.compare_live:
+        bundle_cmd.append("--compare-live")
+    if args.no_auto_live_diff:
+        bundle_cmd.append("--no-auto-live-diff")
+    if args.live_url:
+        bundle_cmd += ["--live-url", args.live_url]
+    for exp in (args.expect_text or []):
+        bundle_cmd += ["--expect-text", exp]
+    for vis_sel in (args.expect_visible or []):
+        bundle_cmd += ["--expect-visible", vis_sel]
+    for abs_sel in (args.expect_absent or []):
+        bundle_cmd += ["--expect-absent", abs_sel]
+    for hid_sel in (args.expect_hidden or []):
+        bundle_cmd += ["--expect-hidden", hid_sel]
+    for ev in (args.expect_event or []):
+        bundle_cmd += ["--expect-event", ev]
+    if args.order:
+        bundle_cmd += ["--order", args.order]
+    if args.nowrap:
+        bundle_cmd += ["--nowrap", args.nowrap]
+    if args.count:
+        bundle_cmd += ["--count", str(args.count)]
+    if args.single_line:
+        bundle_cmd += ["--single-line", args.single_line]
+    if args.visible_in_viewport:
+        bundle_cmd += ["--visible-in-viewport", args.visible_in_viewport]
+    if args.dual_context:
+        bundle_cmd.append("--dual-context")
 
-    # Optional Runtime Geometry Assertions
-    if args.order or args.nowrap or args.single_line or args.dual_context:
-        print("[+] Running Runtime Geometry Assertions...")
-        geo_cmd = ["node", script_path("visual", "assert_runtime_geometry.js"), args.url] + cdp_args
-        if not args.dual_context:
-            geo_cmd.append("375")
-        else:
-            geo_cmd.append("--dual-context")
-        if args.order:
-            geo_cmd += ["--order", args.order]
-        if args.nowrap:
-            geo_cmd += ["--nowrap", args.nowrap]
-        if args.count:
-            geo_cmd += ["--count", str(args.count)]
-        if args.single_line:
-            geo_cmd += ["--single-line", args.single_line]
-        gr = run_cmd(geo_cmd, cwd=repo_dir)
-        print(gr.stdout.strip())
-        if gr.returncode != 0:
-            print(gr.stderr.strip(), file=sys.stderr)
-            return gr.returncode
+    br = run_cmd(bundle_cmd, cwd=repo_dir)
+    if br.stdout.strip():
+        print(br.stdout.strip())
+    if br.stderr.strip():
+        print(br.stderr.strip(), file=sys.stderr)
 
-    return 0
+    oracle_rc = 0
+    if args.oracle_url:
+        sel_spec = args.oracle_selectors or args.selector or "body,h1"
+        oracle_out = os.path.join(probes_dir, f"oracle_diff_{args.round}_{ac_label}.json")
+        ocmd = [
+            "node", script_path("visual", "extract_reference_styles.js"),
+            args.oracle_url, sel_spec, "--compare-url", primary_url, "--repo", repo_dir, "--output", oracle_out,
+        ]
+        if args.breakpoints:
+            ocmd += ["--breakpoints", args.breakpoints]
+        elif args.viewport:
+            ocmd += ["--viewport", str(args.viewport)]
+        if args.cdp:
+            ocmd += ["--cdp", args.cdp]
+        ores = run_cmd(ocmd, cwd=repo_dir)
+        if ores.stdout.strip():
+            print("\n" + ores.stdout.strip())
+        if ores.stderr.strip():
+            print(ores.stderr.strip(), file=sys.stderr)
+        oracle_rc = ores.returncode
+
+    mirror_task_to_archive(task_dir, repo_dir)
+    return 0 if (br.returncode == 0 and oracle_rc == 0) else 1
 
 
 def extract_handover_block(task_dir):
@@ -316,14 +576,14 @@ def extract_handover_block(task_dir):
     sec5_m = re.search(r"##\s*5\.\s*[^\n]*Handover[^\n]*\n(.*?)(?=\n##\s*6\.|\Z)", content, re.DOTALL | re.IGNORECASE)
     if not sec5_m:
         return None, None
-    sec5 = sec5_m.group(1)
+    sec5 = re.sub(r"\n---\s*\Z", "", sec5_m.group(1).strip()).strip()
     opt_b = re.search(r"###\s*Option\s*B[^\n]*\n(.+)$", sec5, re.DOTALL | re.IGNORECASE)
     if opt_b and "<QA_or_PM_Name>" not in opt_b.group(1):
         return "Option B", opt_b.group(1).strip()
     opt_a = re.search(r"###\s*Option\s*A[^\n]*\n(.+?)(?=\n###\s*Option\s*B|\Z)", sec5, re.DOTALL | re.IGNORECASE)
     if opt_a:
         return "Option A", opt_a.group(1).strip()
-    return "Section 5", sec5.strip()
+    return "Section 5", sec5
 
 
 def cmd_handover(args):
@@ -355,7 +615,243 @@ def cmd_handover(args):
     if lint.stderr.strip():
         print(lint.stderr.strip(), file=sys.stderr)
 
+    repo_dir = infer_repo_dir(task_dir, args.repo)
+    mirror_task_to_archive(task_dir, repo_dir)
     return 0 if (health.returncode == 0 and lint.returncode == 0) else 1
+
+
+def cmd_restore(args):
+    task_dir = resolve_task_dir(args.task, repo_hint=args.repo, allow_create=True)
+    repo_dir = infer_repo_dir(task_dir, args.repo)
+    archive_dir = get_archive_dir(repo_dir, task_dir)
+
+    if not os.path.isdir(archive_dir):
+        # Fallback: search archive across all repos if --repo was omitted
+        candidates = sorted(glob.glob(os.path.join(ARCHIVE_ROOT, "*", os.path.basename(task_dir))))
+        if len(candidates) == 1 and os.path.isdir(candidates[0]):
+            archive_dir = candidates[0]
+        else:
+            print(f"Error: No archive found at {archive_dir}", file=sys.stderr)
+            if candidates:
+                print("Matching archives in other repos:", file=sys.stderr)
+                for c in candidates:
+                    print(f"  - {c}", file=sys.stderr)
+            return 1
+
+    restored = 0
+    skipped = 0
+    for root, dirs, files in os.walk(archive_dir):
+        rel_root = os.path.relpath(root, archive_dir)
+        dst_dir = task_dir if rel_root == "." else os.path.join(task_dir, rel_root)
+        os.makedirs(dst_dir, exist_ok=True)
+        for fname in files:
+            src_f = os.path.join(root, fname)
+            dst_f = os.path.join(dst_dir, fname)
+            if os.path.exists(dst_f) and not args.force:
+                skipped += 1
+                continue
+            shutil.copy2(src_f, dst_f)
+            restored += 1
+
+    print(f"=== PT RESTORE COMPLETE ===")
+    print(f"Archive  : {archive_dir}")
+    print(f"Target   : {task_dir}")
+    print(f"Restored : {restored} file(s) | Skipped (already present): {skipped} file(s)")
+    if skipped and not args.force:
+        print("Tip: Pass --force to overwrite existing files in target task directory.")
+    return 0
+
+
+def cmd_check_perf(args):
+    task_dir = resolve_task_dir(args.task, repo_hint=args.repo)
+    repo_dir = resolve_repo_dirs(task_dir, args.repo)[0]
+    if not os.path.isdir(task_dir):
+        print(f"Error: Task directory not found: {task_dir}", file=sys.stderr)
+        return 1
+    probes_dir = os.path.join(task_dir, "evidence", "probes")
+    os.makedirs(probes_dir, exist_ok=True)
+    out_path = os.path.join(probes_dir, f"perf_receipt_{args.label}.json")
+    cmd = [sys.executable, script_path("perf", "audit_performance.py"), "--repo", repo_dir, "--output", out_path]
+    if args.url or args.url_flag:
+        cmd += ["--url", args.url_flag or args.url]
+    if args.baseline_url:
+        cmd += ["--baseline-url", args.baseline_url]
+    if args.compare_live:
+        cmd.append("--compare-live")
+    if args.cdp:
+        cmd += ["--cdp", args.cdp]
+    if args.viewport:
+        cmd += ["--viewport", str(args.viewport)]
+    if args.cache_mode:
+        cmd += ["--cache-mode", args.cache_mode]
+    if args.mobile_throttle:
+        cmd.append("--mobile-throttle")
+    if args.block_third_party:
+        cmd.append("--block-third-party")
+    if args.runs:
+        cmd += ["--runs", str(args.runs)]
+    if args.warmup is not None:
+        cmd += ["--warmup", str(args.warmup)]
+    if args.leak_cycles:
+        cmd += ["--leak-cycles", str(args.leak_cycles)]
+    for act in (args.action or []):
+        cmd += ["--action", act]
+    if args.cmd:
+        cmd += ["--cmd", args.cmd]
+    if args.baseline_cmd:
+        cmd += ["--baseline-cmd", args.baseline_cmd]
+    if args.max_p95_regression_pct is not None:
+        cmd += ["--max-p95-regression-pct", str(args.max_p95_regression_pct)]
+    if args.docker_service:
+        cmd += ["--docker-service", args.docker_service]
+    if args.docker_stats:
+        cmd.append("--docker-stats")
+    if args.docker_container:
+        cmd += ["--docker-container", args.docker_container]
+    if args.burst_url:
+        cmd += ["--burst-url", args.burst_url]
+    if args.burst_requests:
+        cmd += ["--burst-requests", str(args.burst_requests)]
+    if args.concurrency:
+        cmd += ["--concurrency", str(args.concurrency)]
+    if args.bundle:
+        cmd.append("--bundle")
+    for art in (args.artifact or []):
+        cmd += ["--artifact", art]
+    if args.docker_image:
+        cmd += ["--docker-image", args.docker_image]
+    if args.max_delta_kb is not None:
+        cmd += ["--max-delta-kb", str(args.max_delta_kb)]
+    res = run_cmd(cmd, cwd=repo_dir)
+    if res.stdout.strip():
+        print(res.stdout.strip())
+    if res.stderr.strip():
+        print(res.stderr.strip(), file=sys.stderr)
+    mirror_task_to_archive(task_dir, repo_dir)
+    return res.returncode
+
+
+def cmd_check_api(args):
+    task_dir = resolve_task_dir(args.task, repo_hint=args.repo)
+    repo_dir = resolve_repo_dirs(task_dir, args.repo)[0]
+    if not os.path.isdir(task_dir):
+        print(f"Error: Task directory not found: {task_dir}", file=sys.stderr)
+        return 1
+    probes_dir = os.path.join(task_dir, "evidence", "probes")
+    os.makedirs(probes_dir, exist_ok=True)
+
+    # Optional GTM Live vs Staging Parity Diff mode
+    if args.gtm_live and args.gtm_staging:
+        gtm_out = os.path.join(probes_dir, f"gtm_diff_{args.label}.json")
+        gcmd = [
+            sys.executable, script_path("network", "diff_gtm_containers.py"),
+            "--live", resolve_task_or_repo_file(args.gtm_live, task_dir, repo_dir) if os.path.exists(args.gtm_live) else args.gtm_live,
+            "--staging", resolve_task_or_repo_file(args.gtm_staging, task_dir, repo_dir) if os.path.exists(args.gtm_staging) else args.gtm_staging,
+            "--output", gtm_out,
+        ]
+        if args.gtm_search:
+            gcmd += ["--search", args.gtm_search]
+        gres = run_cmd(gcmd, cwd=repo_dir)
+        if gres.stdout.strip():
+            print(gres.stdout.strip())
+        if gres.stderr.strip():
+            print(gres.stderr.strip(), file=sys.stderr)
+        if not (args.url or args.url_flag or args.scenario or args.auth_matrix):
+            mirror_task_to_archive(task_dir, repo_dir)
+            return gres.returncode
+
+    out_path = os.path.join(probes_dir, f"api_receipt_{args.label}.json")
+    cmd = [sys.executable, script_path("network", "audit_api_contract.py"), "--output", out_path]
+    if args.url or args.url_flag:
+        cmd += ["--url", args.url_flag or args.url]
+    if args.method:
+        cmd += ["--method", args.method]
+    for h in (args.header or []):
+        cmd += ["--header", h]
+    if args.data:
+        cmd += ["--data", args.data]
+    if args.graphql_query:
+        cmd += ["--graphql-query", args.graphql_query]
+    if args.graphql_file:
+        cmd += ["--graphql-file", resolve_task_or_repo_file(args.graphql_file, task_dir, repo_dir)]
+    if args.graphql_vars:
+        cmd += ["--graphql-vars", args.graphql_vars]
+    if args.expect_status is not None:
+        cmd += ["--expect-status", str(args.expect_status)]
+    for ef in (args.expect_field or []):
+        cmd += ["--expect-field", ef]
+    if args.check_cache:
+        cmd.append("--check-cache")
+    if args.schema:
+        cmd += ["--schema", resolve_task_or_repo_file(args.schema, task_dir, repo_dir)]
+    if args.baseline_url:
+        cmd += ["--baseline-url", args.baseline_url]
+    if args.baseline_json:
+        cmd += ["--baseline-json", resolve_task_or_repo_file(args.baseline_json, task_dir, repo_dir)]
+    if args.probe_auth_guard:
+        cmd.append("--probe-auth-guard")
+    if args.auth_matrix:
+        cmd += ["--auth-matrix", resolve_task_or_repo_file(args.auth_matrix, task_dir, repo_dir)]
+    if args.race_once:
+        cmd += ["--race-once", str(args.race_once)]
+        if args.race_expect_win:
+            cmd += ["--race-expect-win", args.race_expect_win]
+        if args.race_expect_conflict:
+            cmd += ["--race-expect-conflict", args.race_expect_conflict]
+        if args.race_expect_win_count is not None:
+            cmd += ["--race-expect-win-count", str(args.race_expect_win_count)]
+    if args.runs:
+        cmd += ["--runs", str(args.runs)]
+    if args.warmup is not None:
+        cmd += ["--warmup", str(args.warmup)]
+    if args.concurrency:
+        cmd += ["--concurrency", str(args.concurrency)]
+    if args.max_latency is not None:
+        cmd += ["--max-latency", str(args.max_latency)]
+    if args.scenario:
+        cmd += ["--scenario", resolve_task_or_repo_file(args.scenario, task_dir, repo_dir)]
+    res = run_cmd(cmd, cwd=repo_dir)
+    if res.stdout.strip():
+        print(res.stdout.strip())
+    if res.stderr.strip():
+        print(res.stderr.strip(), file=sys.stderr)
+    mirror_task_to_archive(task_dir, repo_dir)
+    return res.returncode
+
+
+def cmd_check_db(args):
+    task_dir = resolve_task_dir(args.task, repo_hint=args.repo)
+    repo_dir = resolve_repo_dirs(task_dir, args.repo)[0]
+    if not os.path.isdir(task_dir):
+        print(f"Error: Task directory not found: {task_dir}", file=sys.stderr)
+        return 1
+    probes_dir = os.path.join(task_dir, "evidence", "probes")
+    os.makedirs(probes_dir, exist_ok=True)
+    out_path = os.path.join(probes_dir, f"db_receipt_{args.label}.json")
+    cmd = [sys.executable, script_path("data", "audit_db_safety.py"), "--repo", repo_dir, "--output", out_path]
+    for mf in (args.migration_file or []):
+        cmd += ["--migration-file", mf]
+    if args.explain:
+        cmd += ["--explain", args.explain]
+    if args.docker_container:
+        cmd += ["--docker-container", args.docker_container]
+    if args.docker_service:
+        cmd += ["--docker-service", args.docker_service]
+    if args.dsn_env:
+        cmd += ["--dsn-env", args.dsn_env]
+    if args.sqlite:
+        cmd += ["--sqlite", args.sqlite]
+    if args.max_query_ms is not None:
+        cmd += ["--max-query-ms", str(args.max_query_ms)]
+    if args.db_health:
+        cmd.append("--db-health")
+    res = run_cmd(cmd, cwd=repo_dir)
+    if res.stdout.strip():
+        print(res.stdout.strip())
+    if res.stderr.strip():
+        print(res.stderr.strip(), file=sys.stderr)
+    mirror_task_to_archive(task_dir, repo_dir)
+    return res.returncode
 
 
 def main():
@@ -369,39 +865,152 @@ def main():
     p_init.add_argument("--et-only", action="store_true", help="Scaffold 01+02 only (skip 03)")
     p_init.add_argument("--json", action="store_true", help="Output JSON summary")
 
-    p_local = sub.add_parser("check-local", help="Run Tier 1 + blast radius + diff fingerprint")
+    p_local = sub.add_parser("check-local", help="Run Tier 1 + senior diff audit + Docker health + blast radius + diff fingerprint")
     p_local.add_argument("task", help="Task ID or directory path")
     p_local.add_argument("--repo", help="Target repository directory")
+    p_local.add_argument("--docker-service", help="Execute language runtime checks inside this docker compose service")
 
     p_ui = sub.add_parser("check-ui", help="Run remote probe + session sanitize + viewports + UI audit + geometry")
     p_ui.add_argument("task", help="Task ID or directory path")
-    p_ui.add_argument("url", help="Target URL to verify")
+    p_ui.add_argument("url", nargs="?", help="Primary target URL to verify (optional when using --url or --urls-file)")
+    p_ui.add_argument("--url", dest="url_list", action="append", help="Additional or repeatable target URL for multi-URL batch sweep")
+    p_ui.add_argument("--urls-file", help="Path to newline-separated URLs file for multi-page Batch-Verify sweep")
     p_ui.add_argument("--repo", help="Target repository directory")
     p_ui.add_argument("--round", default="r1", help="Verification round prefix (default: r1)")
     p_ui.add_argument("--ac", default="ui", help="AC label prefix (default: ui)")
-    p_ui.add_argument("--mode", default="live", choices=["live", "preview"], help="Session mode")
+    p_ui.add_argument("--label", help="Alias for --ac (e.g. --label r0_baseline)")
+    p_ui.add_argument("--mode", default=None, choices=["live", "preview"], help="Session mode (auto-detects preview if ?preview_theme_id= in URL)")
     p_ui.add_argument("--theme-id", help="Expected Shopify preview theme ID")
     p_ui.add_argument("--selector", help="Component CSS selector for scoped audit_ui_page")
     p_ui.add_argument("--presets", default="standard", help="Viewport preset group")
     p_ui.add_argument("--skip-probe", action="store_true", help="Skip remote deployment receipt probe")
     p_ui.add_argument("--cdp", help="Explicit CDP URL or port")
+    p_ui.add_argument("--single-load", action="store_true", help="Fast 1-load mode for pure CSS tweaks (default is Dual-Fresh: Mobile 375px + Desktop 1440px)")
+    p_ui.add_argument("--viewport", type=int, help="Single explicit viewport width (implies --single-load)")
+    p_ui.add_argument("--breakpoints", help="Comma-separated boundary viewport widths to sweep (e.g. 640,641,900,901,1100,1101)")
+    p_ui.add_argument("--oracle-url", help="Design Oracle URL (Storybook/prototype/live) for computed CSS token parity diff")
+    p_ui.add_argument("--oracle-selectors", help="Comma-separated selectors for --oracle-url diff (default: --selector or body,h1)")
+    p_ui.add_argument("--action", action="append", help="Inline UI action on both contexts: click:<sel>, hover:<sel>, press:<Key>, scroll-y:<px>, type:<sel>=<val>, wait:<ms>, scroll:<sel>")
+    p_ui.add_argument("--mobile-action", action="append", help="Inline UI action executed only in Mobile 375px fresh context")
+    p_ui.add_argument("--desktop-action", action="append", help="Inline UI action executed only in Desktop 1440px fresh context")
+    p_ui.add_argument("--flow", help="Path to reusable async JS flow module (e.g. evidence/probes/ux_flow.js) executed inside each fresh CDP context")
+    p_ui.add_argument("--action-viewport", type=int, help="Viewport width for --single-load actions (default: 1440)")
+    p_ui.add_argument("--assert-no-reload", action="store_true", help="Assert page does not trigger an unintended hard reload during actions/flow")
+    p_ui.add_argument("--assert-scroll-preserved", action="store_true", help="Assert window.scrollY stays within +/-20px after open/close modal actions")
+    p_ui.add_argument("--expect-text", action="append", help="Assert observable UI text after actions/flow: <selector>=<substring> (repeatable)")
+    p_ui.add_argument("--expect-visible", action="append", help="Assert selector is rendered visibly after actions/flow (repeatable)")
+    p_ui.add_argument("--expect-absent", action="append", help="Assert selector is absent/hidden (zero ghost UI on empty-data/live-isolation checks; repeatable)")
+    p_ui.add_argument("--expect-hidden", action="append", help="Alias for --expect-absent: assert selector is hidden/closed after actions")
+    p_ui.add_argument("--expect-event", action="append", help="Assert window.dataLayer/GA4 event name[:count] (repeatable; prefix load: for initial page-load events)")
+    p_ui.add_argument("--compare-live", action="store_true", help="Force Live baseline diff (auto-runs on clean Live session when preview hits console/img/overflow issues)")
+    p_ui.add_argument("--no-auto-live-diff", action="store_true", help="Disable automatic Live baseline diff on preview issues")
+    p_ui.add_argument("--live-url", help="Explicit Live URL for baseline diff (default: strips preview_theme_id params)")
+    p_ui.add_argument("--strict-a11y", action="store_true", help="Fail exit code on touch target (<44px) or high CLS (>0.25) warnings")
+    p_ui.add_argument("--strict-console", action="store_true", help="Fail exit code on third-party/App Proxy network warnings")
     p_ui.add_argument("--order", help="Spatial order assertion e.g. '.a above .b'")
     p_ui.add_argument("--nowrap", help="Selector for single-row packing check")
     p_ui.add_argument("--count", type=int, help="Expected count for --nowrap")
     p_ui.add_argument("--single-line", help="Selector for single-line check")
-    p_ui.add_argument("--dual-context", action="store_true", help="Run geometry check on 375px + 1440px")
+    p_ui.add_argument("--visible-in-viewport", help="Selector for immediate viewport bounds assertion")
+    p_ui.add_argument("--dual-context", action="store_true", help="Backward-compatible flag (Dual-Fresh 375px + 1440px is now default)")
+
+    p_perf = sub.add_parser("check-perf", help="Profile Web Vitals/leak, CLI/container latency (p50/p95/p99), bundle/image size, & Docker resources")
+    p_perf.add_argument("task", help="Task ID or directory path")
+    p_perf.add_argument("url", nargs="?", help="Optional positional target URL for Web Vitals / Leak profiling")
+    p_perf.add_argument("--repo", help="Target repository directory")
+    p_perf.add_argument("--label", default="default", help="Receipt filename label")
+    p_perf.add_argument("--url", dest="url_flag", help="Target URL for Web Vitals / Waterfall / Leak CDP profiling")
+    p_perf.add_argument("--baseline-url", help="Explicit baseline URL for before/after delta")
+    p_perf.add_argument("--compare-live", action="store_true", help="Compare preview URL against clean Live URL")
+    p_perf.add_argument("--cdp", help="Explicit CDP URL or port")
+    p_perf.add_argument("--viewport", type=int, default=1440, help="Viewport width for Web Vitals")
+    p_perf.add_argument("--cache-mode", default="first-visit", choices=["first-visit", "repeat-visitor"], help="Browser cache mode (default: first-visit = clearBrowserCache, warm CDN)")
+    p_perf.add_argument("--mobile-throttle", action="store_true", help="Emulate Mobile 4x CPU + 4G network throttling")
+    p_perf.add_argument("--block-third-party", action="store_true", help="Block 3rd-party scripts to isolate 1st-party performance")
+    p_perf.add_argument("--runs", type=int, default=3, help="Measured runs")
+    p_perf.add_argument("--warmup", type=int, default=1, help="Warmup runs discarded")
+    p_perf.add_argument("--leak-cycles", type=int, default=0, help="K-cycle GC heap/listener leak probe in browser")
+    p_perf.add_argument("--action", action="append", help="Action to repeat per leak cycle")
+    p_perf.add_argument("--cmd", help="Command/script to micro-benchmark (host or --docker-service)")
+    p_perf.add_argument("--baseline-cmd", help="Optional baseline command for p95 regression comparison")
+    p_perf.add_argument("--max-p95-regression-pct", type=float, default=15.0, help="Max allowed p95 regression %%")
+    p_perf.add_argument("--docker-service", help="Run --cmd inside this docker compose service")
+    p_perf.add_argument("--docker-stats", action="store_true", help="Capture Docker container CPU/RAM/PID stats")
+    p_perf.add_argument("--docker-container", help="Explicit Docker container name")
+    p_perf.add_argument("--burst-url", help="HTTP URL to burst between before/after docker stats")
+    p_perf.add_argument("--burst-requests", type=int, default=40, help="Requests in Docker burst")
+    p_perf.add_argument("--concurrency", type=int, default=8, help="Parallel workers in Docker burst")
+    p_perf.add_argument("--bundle", action="store_true", help="Audit build bundle / artifact size deltas vs HEAD")
+    p_perf.add_argument("--artifact", action="append", help="Explicit binary/bundle path to record size")
+    p_perf.add_argument("--docker-image", help="Docker image name/tag to inspect size")
+    p_perf.add_argument("--max-delta-kb", type=float, default=50.0, help="Warn if any bundle grows > N KB")
+
+    p_api = sub.add_parser("check-api", help="Verify REST/GraphQL contract, breaking-change diff, auth guard & concurrency burst")
+    p_api.add_argument("task", help="Task ID or directory path")
+    p_api.add_argument("url", nargs="?", help="Optional positional target endpoint URL")
+    p_api.add_argument("--repo", help="Target repository directory")
+    p_api.add_argument("--label", default="default", help="Receipt filename label")
+    p_api.add_argument("--url", dest="url_flag", help="Target endpoint URL")
+    p_api.add_argument("--method", default="GET", help="HTTP method")
+    p_api.add_argument("--header", action="append", help="HTTP header 'Key: Value'")
+    p_api.add_argument("--data", help="Request body string or JSON")
+    p_api.add_argument("--graphql-query", help="Inline GraphQL query string")
+    p_api.add_argument("--graphql-file", help="Path to .graphql query file")
+    p_api.add_argument("--graphql-vars", help="JSON string of GraphQL variables")
+    p_api.add_argument("--expect-status", type=int, default=200, help="Expected HTTP status code")
+    p_api.add_argument("--expect-field", action="append", help="Dot-path JSON assertion")
+    p_api.add_argument("--check-cache", action="store_true", help="Assert CDN/Cache headers")
+    p_api.add_argument("--schema", help="Path to JSON Schema file")
+    p_api.add_argument("--baseline-url", help="Baseline URL for JSON breaking-change diff")
+    p_api.add_argument("--baseline-json", help="Saved baseline JSON file for breaking-change diff")
+    p_api.add_argument("--probe-auth-guard", action="store_true", help="Test unauthenticated & malformed payload boundaries")
+    p_api.add_argument("--auth-matrix", help="Path to JSON AuthZ/IDOR role matrix file")
+    p_api.add_argument("--race-once", type=int, default=0, help="Fire N simultaneous requests via Barrier to test race conditions")
+    p_api.add_argument("--race-expect-win", default="200,201", help="Comma-separated winning status codes for --race-once")
+    p_api.add_argument("--race-expect-conflict", default="409,422,429", help="Comma-separated conflict status codes for --race-once")
+    p_api.add_argument("--race-expect-win-count", type=int, default=1, help="Expected winning count in --race-once")
+    p_api.add_argument("--gtm-live", help="Live GTM ID (GTM-XXXX) or local gtm.js file for Live-vs-Staging parity diff")
+    p_api.add_argument("--gtm-staging", help="Staging GTM ID (GTM-YYYY) or local gtm.js file for Live-vs-Staging parity diff")
+    p_api.add_argument("--gtm-search", help="Keyword to search across Live & Staging GTM containers")
+    p_api.add_argument("--runs", type=int, default=1, help="Concurrent burst request count")
+    p_api.add_argument("--warmup", type=int, default=-1, help="Warmup requests before burst (default: auto=1 when runs>=5)")
+    p_api.add_argument("--concurrency", type=int, default=4, help="Parallel threads during burst")
+    p_api.add_argument("--max-latency", type=float, help="Maximum latency / p95 allowed in ms")
+    p_api.add_argument("--scenario", help="Path to scenario JSON/YAML file")
+
+    p_db = sub.add_parser("check-db", help="Audit zero-downtime migrations, read-only EXPLAIN plans & Docker DB pool health")
+    p_db.add_argument("task", help="Task ID or directory path")
+    p_db.add_argument("--repo", help="Target repository directory")
+    p_db.add_argument("--label", default="default", help="Receipt filename label")
+    p_db.add_argument("--migration-file", action="append", help="Explicit migration/schema file(s)")
+    p_db.add_argument("--explain", help="Read-only SELECT/WITH SQL query to run EXPLAIN")
+    p_db.add_argument("--docker-container", help="Explicit Docker DB container name")
+    p_db.add_argument("--docker-service", help="Docker Compose DB service name")
+    p_db.add_argument("--dsn-env", help="Env var holding Postgres DSN")
+    p_db.add_argument("--sqlite", help="Path to SQLite file (read-only)")
+    p_db.add_argument("--max-query-ms", type=float, default=200.0, help="Max query execution threshold in ms")
+    p_db.add_argument("--db-health", action="store_true", help="Inspect live DB pool & lock waits (read-only)")
 
     p_ho = sub.add_parser("handover", help="Audit task health, extract Option A/B to evidence/changelog/, and lint")
     p_ho.add_argument("task", help="Task ID or directory path")
     p_ho.add_argument("--repo", help="Target repository directory")
     p_ho.add_argument("--out", help="Optional custom output path inside evidence/changelog/")
 
+    p_rs = sub.add_parser("restore", help="Restore task files and evidence from ~/.gemini/task-archive/")
+    p_rs.add_argument("task", help="Task ID or directory path")
+    p_rs.add_argument("--repo", help="Target repository directory")
+    p_rs.add_argument("--force", action="store_true", help="Overwrite existing files in target task directory")
+
     args = parser.parse_args()
     handlers = {
         "init": cmd_init,
         "check-local": cmd_check_local,
         "check-ui": cmd_check_ui,
+        "check-perf": cmd_check_perf,
+        "check-api": cmd_check_api,
+        "check-db": cmd_check_db,
         "handover": cmd_handover,
+        "restore": cmd_restore,
     }
     sys.exit(handlers[args.command](args))
 

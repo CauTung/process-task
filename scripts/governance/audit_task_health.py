@@ -7,6 +7,7 @@
 # ==============================================================================
 
 import argparse
+import glob
 import json
 import os
 import re
@@ -45,6 +46,34 @@ def check_file_hygiene(task_dir):
             elif entry.startswith("04_") or entry.startswith("05_"):
                 violations.append(f"Forbidden satellite document `{entry}` violates 3-file hard cap.")
     return violations
+
+
+def check_brain_leak_links(task_dir):
+    """Fail if canonical 01/02/03 docs link to ephemeral Antigravity brain/<id>/ paths."""
+    leaks = []
+    brain_re = re.compile(r"file://[^\s)>\"']*?/\.gemini/antigravity/brain/[^\s)>\"']+|/\.gemini/antigravity/brain/[^\s)>\"']+", re.IGNORECASE)
+    for fname in ("01_requirement.md", "02_analysis_and_estimation.md", "03_verification_and_handover.md"):
+        fpath = os.path.join(task_dir, fname)
+        if not os.path.isfile(fpath):
+            continue
+        try:
+            in_code_block = False
+            with open(fpath, "r", encoding="utf-8") as f:
+                for idx, line in enumerate(f, 1):
+                    if line.strip().startswith("```"):
+                        in_code_block = not in_code_block
+                        continue
+                    if in_code_block:
+                        continue
+                    for m in brain_re.finditer(line):
+                        leaked = m.group(0)
+                        hint = "evidence/user_inputs/" if ".user_uploaded" in leaked else "evidence/screenshots/ or evidence/probes/"
+                        leaks.append(
+                            f"Brain-path leak in `{fname}` (Line {idx}): `{leaked}` -> Copy/save durable files inside `tasks/<TASK_DIR>/{hint}`."
+                        )
+        except Exception:
+            pass
+    return leaks
 
 
 def parse_01_status(task_dir):
@@ -158,6 +187,69 @@ def check_evidence_file_existence(task_dir, evidence_links):
     return missing
 
 
+def check_machine_receipts(task_dir, evidence_links, verdict_03):
+    path_03 = os.path.join(task_dir, "03_verification_and_handover.md")
+    if not os.path.exists(path_03):
+        return []
+
+    v_upper = (verdict_03 or "").upper()
+    is_final_or_precheck = any(
+        tok in v_upper
+        for tok in ("READY / PASS", "READY — WITH APPROVED EXCEPTIONS", "READY - WITH APPROVED EXCEPTIONS", "PRE-CHECK PASS")
+    )
+    if not is_final_or_precheck:
+        return []
+
+    try:
+        content_03 = open(path_03, "r", encoding="utf-8").read()
+    except Exception:
+        return []
+
+    probes_dir = os.path.join(task_dir, "evidence", "probes")
+    gaps = []
+
+    # 1. Tier 1 / Blast Radius receipt check
+    tier1_pass = bool(re.search(
+        r"^\s*-\s*(?:\[[xX]\]\s*)?(?:\*{1,2})?(?:Tier 1[^:*\n]*|Blast Radius Local Audit)(?:\*{1,2})?\s*:\s*PASS\b",
+        content_03,
+        re.IGNORECASE | re.MULTILINE,
+    ))
+    if tier1_pass:
+        blast_files = glob.glob(os.path.join(probes_dir, "blast_radius_receipt*.json")) if os.path.isdir(probes_dir) else []
+        has_blast = bool(blast_files) or os.path.exists(os.path.join(probes_dir, "blast_receipt.json"))
+        if not has_blast:
+            gaps.append(
+                "Missing Tier 1 receipt (`evidence/probes/blast_radius_receipt.json`) despite `03` claiming Tier 1/Blast Radius PASS. Run `pt.py check-local`."
+            )
+
+    # 2. UI Audit receipt check (only when UI screenshots are linked in 03)
+    has_ui_screenshots = any(
+        item["link"].startswith("evidence/screenshots/") and item["link"].lower().endswith((".png", ".jpg", ".jpeg", ".webp"))
+        for item in evidence_links
+    )
+    if has_ui_screenshots:
+        ui_audits = glob.glob(os.path.join(probes_dir, "ui_audit_*.json")) if os.path.isdir(probes_dir) else []
+        if not ui_audits:
+            gaps.append(
+                "Missing UI audit receipt (`evidence/probes/ui_audit_*.json`) for UI screenshots linked in `03`. Run `pt.py check-ui`."
+            )
+
+    # 3. Tier 2 Remote Receipt check (only when Tier 2 explicitly PASSes on a non-local URL)
+    tier2_pass = bool(re.search(
+        r"^\s*-\s*\[[xX]\]\s*\*\*Tier 2[^*]*\*\*\s*:\s*PASS\b(?![^\n]*(?:PENDING|BLOCKED|WAIVED|N/A))",
+        content_03,
+        re.IGNORECASE | re.MULTILINE,
+    ))
+    has_remote_url = bool(re.search(r"https?://(?!(?:localhost|127\.0\.0\.1|0\.0\.0\.0)\b)[^\s)>\"']+", content_03, re.IGNORECASE))
+    if tier2_pass and has_remote_url:
+        if not os.path.exists(os.path.join(probes_dir, "remote_receipt.json")):
+            gaps.append(
+                "Missing remote preview receipt (`evidence/probes/remote_receipt.json`) despite `03` claiming Tier 2 PASS. Run `pt.py check-ui` or `probe_remote_receipt.py`."
+            )
+
+    return gaps
+
+
 def check_status_alignment(status_01, verdict_03):
     if not status_01 or not verdict_03:
         return ["Missing Status in 01 or Verdict in 03"]
@@ -186,10 +278,12 @@ def main():
         sys.exit(1)
 
     hygiene_violations = check_file_hygiene(task_dir)
+    brain_leaks = check_brain_leak_links(task_dir)
     status_01 = parse_01_status(task_dir)
     verdict_03, criteria, evidence_links = parse_03_verdict_and_matrix(task_dir)
     missing_evidence = check_evidence_file_existence(task_dir, evidence_links)
     alignment_errors = check_status_alignment(status_01, verdict_03)
+    receipt_gaps = check_machine_receipts(task_dir, evidence_links, verdict_03)
 
     # Check incomplete criteria
     incomplete_criteria = []
@@ -201,8 +295,10 @@ def main():
     # Overall score calculation
     gaps = []
     gaps.extend(hygiene_violations)
+    gaps.extend(brain_leaks)
     gaps.extend(alignment_errors)
     gaps.extend(missing_evidence)
+    gaps.extend(receipt_gaps)
     for ic in incomplete_criteria:
         gaps.append(f"Incomplete Criterion: {ic}")
 

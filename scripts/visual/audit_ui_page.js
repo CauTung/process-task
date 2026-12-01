@@ -10,11 +10,14 @@
 
 const fs = require('fs');
 const path = require('path');
-const { openCdpSession, getArgFrom } = require('./_cdp_helper');
+const { openCdpSession, getArgFrom, dismissObstructions, classifyErrorSource, extractExceptionUrl } = require('./_cdp_helper');
 
 const rawArgs = process.argv.slice(2);
 const targetSelector = getArgFrom(rawArgs, '--selector') || getArgFrom(rawArgs, '--scope') || null;
 const explicitOutput = getArgFrom(rawArgs, '--output') || null;
+const dismissOverlays = rawArgs.includes('--dismiss-overlays');
+const strictA11y = rawArgs.includes('--strict-a11y');
+const strictConsole = rawArgs.includes('--strict-console');
 
 const valueFlags = new Set(['--selector', '--scope', '--output', '--cdp', '--repo']);
 const positionalArgs = [];
@@ -110,9 +113,35 @@ async function main() {
 
   try {
     const consoleMessages = [];
+    const thirdPartyWarnings = [];
     onEvent((msg) => {
+      if (msg.method === 'Runtime.exceptionThrown') {
+        const details = msg.params?.exceptionDetails;
+        const desc = details?.exception?.description || details?.text || 'Uncaught JS exception';
+        const firstLine = String(desc).split('\n')[0];
+        const scriptUrl = extractExceptionUrl(details);
+        const formatted = scriptUrl ? `${firstLine} (${scriptUrl.substring(0, 120)})` : firstLine;
+        if (scriptUrl && classifyErrorSource(scriptUrl, url) === 'third-party') {
+          thirdPartyWarnings.push(formatted);
+        } else {
+          consoleMessages.push(formatted);
+        }
+        return;
+      }
       if (msg.method === 'Log.entryAdded' && msg.params?.entry?.level === 'error') {
-        consoleMessages.push(msg.params.entry.text);
+        const entry = msg.params.entry;
+        const entryUrl = entry.url || '';
+        if (entryUrl.endsWith('/favicon.ico')) return;
+        const formatted = entryUrl ? `${entry.text} (${entryUrl.substring(0, 120)})` : entry.text;
+        const textUrls = String(entry.text || '').match(/https?:\/\/[^\s'"`)]+/g) || [];
+        const isThirdParty =
+          (entryUrl && classifyErrorSource(entryUrl, url) === 'third-party') ||
+          (entry.source === 'security' && textUrls.some((u) => classifyErrorSource(u, url) === 'third-party'));
+        if ((entry.source === 'network' || entry.source === 'security') && isThirdParty) {
+          thirdPartyWarnings.push(formatted);
+        } else {
+          consoleMessages.push(formatted);
+        }
       }
       if (msg.method === 'Runtime.consoleAPICalled' && msg.params?.type === 'error') {
         consoleMessages.push(msg.params.args.map(a => a.value || a.description).join(' '));
@@ -127,6 +156,10 @@ async function main() {
 
     // Wait for scripts, images, and layout settling
     await new Promise(r => setTimeout(r, config.thresholds.network_idle_timeout_ms || 2500));
+
+    if (dismissOverlays) {
+      await dismissObstructions(send);
+    }
 
     const evalScript = `
       (() => {
@@ -151,7 +184,9 @@ async function main() {
         }
 
         // 1. Horizontal Overflow (within component or viewport)
-        const scrollWidth = targetSel ? scopeRoot.scrollWidth : document.documentElement.scrollWidth;
+        const scrollWidth = targetSel
+          ? scopeRoot.scrollWidth
+          : Math.max(document.documentElement.scrollWidth, document.body ? document.body.scrollWidth : 0);
         const clientWidth = targetSel ? scopeRoot.clientWidth : document.documentElement.clientWidth;
         const hasHorizontalOverflow = scrollWidth > clientWidth + 2;
         const overflowingElements = [];
@@ -249,12 +284,20 @@ async function main() {
     });
 
     const checkResults = auditRes.result.value;
+    const scopeError = checkResults.error || null;
 
-    const totalIssues = (checkResults.horizontal_overflow.detected ? 1 : 0) +
-                        checkResults.broken_images.length +
-                        checkResults.distorted_images.length +
-                        checkResults.touch_target_violations.length +
-                        consoleMessages.length;
+    const blockingIssues = (scopeError ? 1 : 0) +
+                           (checkResults.horizontal_overflow.detected ? 1 : 0) +
+                           checkResults.broken_images.length +
+                           checkResults.distorted_images.length +
+                           consoleMessages.length +
+                           (strictA11y ? checkResults.touch_target_violations.length : 0) +
+                           (strictConsole ? thirdPartyWarnings.length : 0);
+
+    const warningCount = (strictA11y ? 0 : checkResults.touch_target_violations.length) +
+                         (strictConsole ? 0 : thirdPartyWarnings.length);
+
+    const verdict = blockingIssues > 0 ? "FAIL" : (warningCount > 0 ? "PASS_WITH_WARNINGS" : "PASS");
 
     const receipt = {
       url: url,
@@ -263,22 +306,27 @@ async function main() {
       timestamp: new Date().toISOString(),
       viewport: checkResults.viewport,
       summary: {
-        total_issues: totalIssues,
-        verdict: totalIssues === 0 ? "PASS" : "FAIL",
+        total_issues: blockingIssues,
+        total_warnings: warningCount,
+        verdict: verdict,
         breakdown: {
+          scope_error: scopeError ? 1 : 0,
           horizontal_overflow: checkResults.horizontal_overflow.detected ? 1 : 0,
           distorted_images: checkResults.distorted_images.length,
           broken_images: checkResults.broken_images.length,
+          console_errors: consoleMessages.length,
           undersized_touch_targets: checkResults.touch_target_violations.length,
-          console_errors: consoleMessages.length
+          third_party_network_warnings: thirdPartyWarnings.length
         }
       },
       checks: {
+        scope_error: scopeError,
         horizontal_overflow: checkResults.horizontal_overflow,
         distorted_images: checkResults.distorted_images,
         broken_images: checkResults.broken_images,
+        console_errors: consoleMessages.slice(0, 5),
         touch_target_violations: checkResults.touch_target_violations,
-        console_errors: consoleMessages.slice(0, 5)
+        third_party_network_warnings: thirdPartyWarnings.slice(0, 5)
       }
     };
 
@@ -288,6 +336,9 @@ async function main() {
       console.log(`Receipt saved to: ${outputFile}`);
     }
     console.log(outputJson);
+    if (blockingIssues > 0) {
+      process.exitCode = 1;
+    }
   } finally {
     if (session.isPersistent) {
       try { await send('Emulation.clearDeviceMetricsOverride'); } catch (_) {}

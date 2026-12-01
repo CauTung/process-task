@@ -6,9 +6,153 @@
 // ==============================================================================
 
 const http = require('http');
+const net = require('net');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { spawn, execFileSync } = require('child_process');
+
+function connectRawWebSocket(wsUrl) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(wsUrl);
+    const key = crypto.randomBytes(16).toString('base64');
+    const req = http.request({
+      hostname: u.hostname,
+      port: u.port || 80,
+      path: `${u.pathname}${u.search}`,
+      method: 'GET',
+      headers: {
+        Connection: 'Upgrade',
+        Upgrade: 'websocket',
+        'Sec-WebSocket-Version': '13',
+        'Sec-WebSocket-Key': key,
+      },
+    });
+
+    req.on('error', (err) => reject(new Error(`WebSocket connection failed to ${wsUrl}: ${err.message}`)));
+    req.on('upgrade', (res, socket) => {
+      let buf = Buffer.alloc(0);
+      let closed = false;
+      const msgHandlers = new Set();
+
+      function sendFrame(opcode, payloadBuf) {
+        if (closed) return;
+        const len = payloadBuf.length;
+        const mask = crypto.randomBytes(4);
+        let hdr;
+        if (len < 126) {
+          hdr = Buffer.alloc(2);
+          hdr[0] = 0x80 | opcode;
+          hdr[1] = 0x80 | len;
+        } else if (len < 65536) {
+          hdr = Buffer.alloc(4);
+          hdr[0] = 0x80 | opcode;
+          hdr[1] = 0x80 | 126;
+          hdr.writeUInt16BE(len, 2);
+        } else {
+          hdr = Buffer.alloc(10);
+          hdr[0] = 0x80 | opcode;
+          hdr[1] = 0x80 | 127;
+          hdr.writeUInt32BE(0, 2);
+          hdr.writeUInt32BE(len, 6);
+        }
+        const masked = Buffer.allocUnsafe(len);
+        for (let i = 0; i < len; i++) masked[i] = payloadBuf[i] ^ mask[i & 3];
+        socket.write(Buffer.concat([hdr, mask, masked]));
+      }
+
+      let fragChunks = [];
+      let fragOpcode = 0;
+      socket.on('data', (chunk) => {
+        buf = Buffer.concat([buf, chunk]);
+        while (buf.length >= 2) {
+          const b0 = buf[0];
+          const b1 = buf[1];
+          const fin = Boolean(b0 & 0x80);
+          const opcode = b0 & 0x0f;
+          const isMasked = Boolean(b1 & 0x80);
+          let payloadLen = b1 & 0x7f;
+          let offset = 2;
+          if (payloadLen === 126) {
+            if (buf.length < 4) return;
+            payloadLen = buf.readUInt16BE(2);
+            offset = 4;
+          } else if (payloadLen === 127) {
+            if (buf.length < 10) return;
+            payloadLen = buf.readUInt32BE(2) * 4294967296 + buf.readUInt32BE(6);
+            offset = 10;
+          }
+          const maskLen = isMasked ? 4 : 0;
+          if (buf.length < offset + maskLen + payloadLen) return;
+          const payload = Buffer.from(buf.subarray(offset + maskLen, offset + maskLen + payloadLen));
+          if (isMasked) {
+            const m = buf.subarray(offset, offset + 4);
+            for (let i = 0; i < payloadLen; i++) payload[i] ^= m[i & 3];
+          }
+          buf = buf.subarray(offset + maskLen + payloadLen);
+
+          if (opcode === 0x8) {
+            closed = true;
+            socket.end();
+            return;
+          }
+          if (opcode === 0x9) {
+            sendFrame(0xA, payload);
+            continue;
+          }
+          if (opcode === 0xA) continue;
+          if (opcode === 0x1 || opcode === 0x2 || opcode === 0x0) {
+            if (opcode !== 0x0) {
+              fragOpcode = opcode;
+              fragChunks = [payload];
+            } else {
+              fragChunks.push(payload);
+            }
+            if (fin && fragOpcode === 0x1) {
+              const text = Buffer.concat(fragChunks).toString('utf8');
+              fragChunks = [];
+              for (const h of msgHandlers) h(text);
+            }
+          }
+        }
+      });
+
+      socket.on('close', () => { closed = true; });
+      socket.on('error', () => { closed = true; });
+
+      resolve({
+        onMessage(fn) { msgHandlers.add(fn); },
+        send(text) { sendFrame(0x1, Buffer.from(String(text), 'utf8')); },
+        close() {
+          if (!closed) {
+            try { sendFrame(0x8, Buffer.alloc(0)); } catch (_) {}
+            closed = true;
+            socket.destroy();
+          }
+        },
+      });
+    });
+    req.end();
+  });
+}
+
+async function openCdpWebSocket(wsUrl) {
+  if (typeof WebSocket !== 'undefined') {
+    const ws = new WebSocket(wsUrl);
+    await new Promise((resolve, reject) => {
+      ws.onopen = resolve;
+      ws.onerror = (e) => reject(new Error(`WebSocket connection failed to ${wsUrl}: ${e.message || 'error'}`));
+    });
+    return {
+      onMessage(fn) { ws.addEventListener('message', (ev) => fn(ev.data)); },
+      send(text) { ws.send(text); },
+      close() {
+        try { if (ws.readyState === WebSocket.OPEN) ws.close(); } catch (_) {}
+      },
+    };
+  }
+  return connectRawWebSocket(wsUrl);
+}
 
 function findDotBrowserScript(startDir) {
   let cur = path.resolve(startDir || process.cwd());
@@ -151,17 +295,13 @@ async function openCdpSession(options = {}) {
     throw new Error(`No page target found at CDP endpoint: ${cdpBaseUrl}`);
   }
 
-  const ws = new WebSocket(page.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => {
-    ws.onopen = resolve;
-    ws.onerror = (e) => reject(new Error(`WebSocket connection failed to ${page.webSocketDebuggerUrl}: ${e.message || 'error'}`));
-  });
+  const ws = await openCdpWebSocket(page.webSocketDebuggerUrl);
 
   let nextId = 1;
   const listeners = new Set();
-  ws.addEventListener('message', (event) => {
+  ws.onMessage((rawData) => {
     let msg;
-    try { msg = JSON.parse(event.data); } catch (_) { return; }
+    try { msg = JSON.parse(rawData); } catch (_) { return; }
     for (const fn of listeners) fn(msg);
   });
 
@@ -195,9 +335,7 @@ async function openCdpSession(options = {}) {
   }
 
   async function cleanup() {
-    try {
-      if (ws.readyState === WebSocket.OPEN) ws.close();
-    } catch (_) {}
+    try { ws.close(); } catch (_) {}
     if (ephemeralChrome) {
       try { ephemeralChrome.kill('SIGKILL'); } catch (_) {}
     }
@@ -214,8 +352,267 @@ async function openCdpSession(options = {}) {
   };
 }
 
+const OBSTRUCTION_DISMISS_EXPRESSION = `
+  (() => {
+    const pbar = document.querySelector('#PBarNextFrameWrapper, #admin-bar-iframe, iframe[src*="preview_bar"]');
+    if (pbar) pbar.remove();
+
+    const popups = document.querySelectorAll('.modal, .popup, .newsletter-popup, [id*="klaviyo"], [class*="privy"], .cc-banner, #onetrust-banner-sdk');
+    popups.forEach(p => {
+      p.style.display = 'none';
+      p.style.visibility = 'hidden';
+    });
+
+    if (popups.length > 0) {
+      if (document.body && document.body.style.overflow === 'hidden') document.body.style.overflow = '';
+      if (document.documentElement && document.documentElement.style.overflow === 'hidden') document.documentElement.style.overflow = '';
+    }
+  })()
+`;
+
+async function dismissObstructions(send) {
+  await send('Runtime.evaluate', { expression: OBSTRUCTION_DISMISS_EXPRESSION });
+  await new Promise(r => setTimeout(r, 250));
+}
+
+function classifyErrorSource(entryUrl, targetUrl) {
+  if (!entryUrl || !String(entryUrl).startsWith('http')) return 'first-party';
+  try {
+    const targetHost = new URL(targetUrl).hostname.replace(/^www\./, '').toLowerCase();
+    const parsed = new URL(entryUrl);
+    const entryHost = parsed.hostname.replace(/^www\./, '').toLowerCase();
+    if (entryHost !== targetHost && !entryHost.endsWith('.' + targetHost)) {
+      return 'third-party';
+    }
+    if (parsed.pathname.startsWith('/apps/')) {
+      return 'third-party';
+    }
+    return 'first-party';
+  } catch (_) {
+    return 'first-party';
+  }
+}
+
+function extractExceptionUrl(exceptionDetails) {
+  if (!exceptionDetails) return '';
+  if (exceptionDetails.url && exceptionDetails.url.startsWith('http')) return exceptionDetails.url;
+  const frames = exceptionDetails.stackTrace && Array.isArray(exceptionDetails.stackTrace.callFrames)
+    ? exceptionDetails.stackTrace.callFrames
+    : [];
+  for (const frame of frames) {
+    if (frame && frame.url && frame.url.startsWith('http')) return frame.url;
+  }
+  return '';
+}
+
+async function navigateAndWait(send, onEvent, url, opts = {}) {
+  const timeoutMs = opts.timeoutMs || 8500;
+  const settleMs = opts.settleMs != null ? opts.settleMs : 700;
+  let off = () => {};
+  const loadPromise = new Promise((resolve) => {
+    const timer = setTimeout(() => { off(); resolve(false); }, timeoutMs);
+    off = onEvent((msg) => {
+      if (msg.method === 'Page.loadEventFired') {
+        clearTimeout(timer);
+        off();
+        resolve(true);
+      }
+    });
+  });
+  await send('Page.navigate', { url });
+  await loadPromise;
+  if (settleMs > 0) await new Promise((r) => setTimeout(r, settleMs));
+}
+
+const KEY_CODE_MAP = {
+  escape: { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 },
+  esc: { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 },
+  enter: { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 },
+  tab: { key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 },
+  space: { key: ' ', code: 'Space', windowsVirtualKeyCode: 32 },
+  arrowdown: { key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40 },
+  arrowup: { key: 'ArrowUp', code: 'ArrowUp', windowsVirtualKeyCode: 38 },
+  arrowleft: { key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: 37 },
+  arrowright: { key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39 },
+};
+
+function buildLiveUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    for (const k of ['preview_theme_id', 'pb', '_ab', '_fd', '_sc']) {
+      u.searchParams.delete(k);
+    }
+    return u.toString();
+  } catch (_) {
+    return rawUrl;
+  }
+}
+
+async function purgePreviewSession(send, origin) {
+  await send('Network.clearBrowserCookies');
+  if (origin) {
+    try {
+      await send('Storage.clearDataForOrigin', { origin, storageTypes: 'all' });
+    } catch (_) {}
+  }
+  await send('Runtime.evaluate', {
+    expression: `(() => {
+      document.cookie.split(';').forEach(c => {
+        const name = c.split('=')[0].trim();
+        if (/preview/i.test(name)) {
+          document.cookie = name + '=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/';
+        }
+      });
+    })()`,
+  }).catch(() => {});
+}
+
+async function runActions(send, actions) {
+  const results = [];
+  let scrollBaselineY = null;
+
+  for (const rawSpec of actions || []) {
+    const colonIdx = rawSpec.indexOf(':');
+    if (colonIdx === -1) {
+      throw new Error(`Invalid --action syntax '${rawSpec}'. Expected <click|hover|type|wait|scroll|scroll-y|press>:<arg>`);
+    }
+    const op = rawSpec.slice(0, colonIdx).trim().toLowerCase();
+    const arg = rawSpec.slice(colonIdx + 1).trim();
+
+    if (op === 'wait') {
+      const ms = Math.min(Math.max(parseInt(arg, 10) || 500, 50), 15000);
+      await new Promise((r) => setTimeout(r, ms));
+      results.push({ op, arg: ms, ok: true });
+      continue;
+    }
+
+    if (op === 'scroll-y') {
+      const targetY = Math.max(0, parseInt(arg, 10) || 0);
+      const yRes = await send('Runtime.evaluate', {
+        expression: `(() => {
+          window.scrollTo({ top: ${targetY}, behavior: 'instant' });
+          return Math.round(window.scrollY || window.pageYOffset || 0);
+        })()`,
+        returnByValue: true,
+      });
+      await new Promise((r) => setTimeout(r, 150));
+      scrollBaselineY = Number(yRes.result.value) || 0;
+      results.push({ op, targetY, observedY: scrollBaselineY, ok: true });
+      continue;
+    }
+
+    if (op === 'press') {
+      const normKey = arg.toLowerCase();
+      const spec = KEY_CODE_MAP[normKey] || {
+        key: arg,
+        code: arg.length === 1 ? `Key${arg.toUpperCase()}` : arg,
+        windowsVirtualKeyCode: arg.length === 1 ? arg.toUpperCase().charCodeAt(0) : 0,
+      };
+      await send('Input.dispatchKeyEvent', {
+        type: 'keyDown',
+        key: spec.key,
+        code: spec.code,
+        windowsVirtualKeyCode: spec.windowsVirtualKeyCode,
+      });
+      if (spec.key.length === 1) {
+        await send('Input.dispatchKeyEvent', { type: 'char', text: spec.key, key: spec.key });
+      }
+      await send('Input.dispatchKeyEvent', {
+        type: 'keyUp',
+        key: spec.key,
+        code: spec.code,
+        windowsVirtualKeyCode: spec.windowsVirtualKeyCode,
+      });
+      await new Promise((r) => setTimeout(r, 250));
+      results.push({ op, key: spec.key, ok: true });
+      continue;
+    }
+
+    if (op === 'type') {
+      const eqIdx = arg.indexOf('=');
+      if (eqIdx === -1) throw new Error(`Invalid type action '${rawSpec}'. Expected type:<selector>=<value>`);
+      const sel = arg.slice(0, eqIdx).trim();
+      const val = arg.slice(eqIdx + 1);
+      const res = await send('Runtime.evaluate', {
+        expression: `(() => {
+          const el = document.querySelector(${JSON.stringify(sel)});
+          if (!el) return { ok: false, error: 'Selector not found: ' + ${JSON.stringify(sel)} };
+          el.scrollIntoView({ block: 'center', behavior: 'instant' });
+          el.focus();
+          el.value = ${JSON.stringify(val)};
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+          return { ok: true };
+        })()`,
+        returnByValue: true,
+      });
+      const v = res.result.value;
+      if (!v || !v.ok) throw new Error(v?.error || `Action failed: ${rawSpec}`);
+      results.push({ op, selector: sel, ok: true });
+      continue;
+    }
+
+    if (op === 'scroll' || op === 'click' || op === 'hover') {
+      const rectRes = await send('Runtime.evaluate', {
+        expression: `(() => {
+          const el = document.querySelector(${JSON.stringify(arg)});
+          if (!el) return { ok: false, error: 'Selector not found: ' + ${JSON.stringify(arg)} };
+          let r = el.getBoundingClientRect();
+          let didScroll = false;
+          if (${JSON.stringify(op)} === 'scroll' || r.top < 0 || r.bottom > window.innerHeight || r.left < 0 || r.right > window.innerWidth) {
+            el.scrollIntoView({ block: 'center', behavior: 'instant' });
+            r = el.getBoundingClientRect();
+            didScroll = true;
+          }
+          return { ok: true, didScroll, scrollY: Math.round(window.scrollY || 0), x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), w: Math.round(r.width), h: Math.round(r.height) };
+        })()`,
+        returnByValue: true,
+      });
+      const box = rectRes.result.value;
+      if (!box || !box.ok) throw new Error(box?.error || `Action failed: ${rawSpec}`);
+      if (op === 'scroll' || (op === 'click' && (scrollBaselineY === null || box.didScroll))) {
+        scrollBaselineY = Number(box.scrollY) || 0;
+      }
+
+      if (op === 'hover') {
+        await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.x, y: box.y });
+        await new Promise((r) => setTimeout(r, 300));
+      } else if (op === 'click') {
+        if (box.w > 0 && box.h > 0 && box.x >= 0 && box.y >= 0) {
+          await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.x, y: box.y });
+          await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: box.x, y: box.y, button: 'left', clickCount: 1 });
+          await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: box.x, y: box.y, button: 'left', clickCount: 1 });
+        } else {
+          await send('Runtime.evaluate', {
+            expression: `(() => { const el = document.querySelector(${JSON.stringify(arg)}); if (el) el.click(); })()`,
+          });
+        }
+        await new Promise((r) => setTimeout(r, 350));
+      } else {
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      results.push({ op, selector: arg, ok: true });
+      continue;
+    }
+
+    throw new Error(`Unsupported --action op '${op}'. Use click, hover, type, wait, scroll, scroll-y, or press.`);
+  }
+  results.scrollBaselineY = scrollBaselineY;
+  return results;
+}
+
 module.exports = {
   openCdpSession,
+  connectRawWebSocket,
+  openCdpWebSocket,
   findDotBrowserScript,
   getArgFrom,
+  dismissObstructions,
+  OBSTRUCTION_DISMISS_EXPRESSION,
+  classifyErrorSource,
+  extractExceptionUrl,
+  navigateAndWait,
+  runActions,
+  buildLiveUrl,
+  purgePreviewSession,
 };

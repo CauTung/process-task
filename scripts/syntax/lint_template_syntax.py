@@ -247,8 +247,8 @@ def lint_handlebars_content(content, file_path):
 
     # Block Tag Balance: {{#block}} ... {{/block}}
     stack = []
-    # Match {{#helper ...}} or {{/helper}}
-    tag_regex = re.compile(r"\{\{([#/])([a-zA-Z0-9_\-]+)")
+    # Match {{#helper ...}} or {{/helper}} (allowing optional whitespace after # or /, e.g. {{# if cond}})
+    tag_regex = re.compile(r"\{\{([#/])\s*([a-zA-Z0-9_\-]+)")
     clean_content = re.sub(r"\{\{!--.*?--\}\}", "", content, flags=re.DOTALL)
 
     for match in tag_regex.finditer(clean_content):
@@ -340,8 +340,17 @@ def lint_phtml_content(content, file_path):
 
 def lint_json_content(content, file_path):
     issues = []
+    # Shopify auto-generated JSON files (locales/*.json, templates/*.json) may have a leading /* ... */ comment block
+    clean_content = content
+    if clean_content.lstrip().startswith("/*"):
+        clean_content = re.sub(
+            r"^\s*/\*[\s\S]*?\*/\s*",
+            lambda m: "\n" * m.group(0).count("\n"),
+            clean_content,
+            count=1,
+        )
     try:
-        json.loads(content)
+        json.loads(clean_content)
     except json.JSONDecodeError as je:
         issues.append({
             "line": je.lineno,

@@ -30,8 +30,50 @@
     {
       "name": "pt",
       "entrypoint": "scripts/pt.py",
-      "description": "Unified CLI orchestrator wrapping init, check-local, check-ui, and handover workflows.",
-      "args": ["<init|check-local|check-ui|handover>", "<TASK_ID_OR_PATH>", "[OPTIONS]"]
+      "description": "Unified CLI orchestrator wrapping init, check-local, check-ui, check-perf, check-api, check-db, handover, and restore workflows.",
+      "args": ["<init|check-local|check-ui|check-perf|check-api|check-db|handover|restore>", "<TASK_ID_OR_PATH>", "[OPTIONS]"]
+    },
+    {
+      "name": "audit_performance",
+      "entrypoint": "scripts/perf/audit_performance.py",
+      "description": "Senior platform-agnostic performance profiler: Web Vitals/leak via CDP, CLI/container p50/p95/p99 benchmark, artifact/image size diff, and Docker RAM/CPU burst.",
+      "args": ["[--url URL]", "[--cmd CMD]", "[--bundle]", "[--docker-stats]", "[--output FILE]"]
+    },
+    {
+      "name": "audit_web_vitals",
+      "entrypoint": "scripts/visual/audit_web_vitals.js",
+      "description": "CDP Web Vitals (TTFB/FCP/LCP/CLS/TBT), duplicate network waterfall detector, and K-cycle JS heap/event listener leak probe.",
+      "args": ["<URL>", "[--baseline-url URL|--compare-live]", "[--runs N]", "[--leak-cycles K]"]
+    },
+    {
+      "name": "audit_db_safety",
+      "entrypoint": "scripts/data/audit_db_safety.py",
+      "description": "Zero-downtime migration lock analyzer, Docker-aware read-only EXPLAIN query plan auditor, and live DB pool/lock health checker.",
+      "args": ["[--repo DIR]", "[--explain SQL]", "[--docker-container NAME]", "[--db-health]"]
+    },
+    {
+      "name": "audit_diff_quality",
+      "entrypoint": "scripts/security/audit_diff_quality.py",
+      "description": "Stack-agnostic added-line diff scanner for SQL/shell injection, missing HTTP timeouts, swallowed errors, and N+1 loop I/O.",
+      "args": ["[REPO_DIR]", "[--strict]", "[--output FILE]"]
+    },
+    {
+      "name": "audit_docker_health",
+      "entrypoint": "scripts/governance/audit_docker_health.py",
+      "description": "Read-only Docker Compose stack healthcheck detecting OOMKilled, restart loops, unhealthy containers, and recent fatal log lines.",
+      "args": ["[REPO_DIR]", "[--container NAME]", "[--output FILE]"]
+    },
+    {
+      "name": "check_ui_bundle",
+      "entrypoint": "scripts/visual/check_ui_bundle.js",
+      "description": "Dual-Fresh CDP verification bundle running 1-shot remote receipt, mobile/desktop fresh contexts, UX actions/assertions, geometry, and auto Live Baseline Diff.",
+      "args": ["<URL>", "[--repo DIR]", "[--action ...]", "[--flow FILE]", "[--compare-live]"]
+    },
+    {
+      "name": "audit_shopify_fleet",
+      "entrypoint": "scripts/governance/audit_shopify_fleet.py",
+      "description": "Audits toolchain readiness and base git branches across multi-project Shopify theme workspaces.",
+      "args": ["[--root DIR]", "[--json]"]
     },
     {
       "name": "scaffold_task",
@@ -122,6 +164,12 @@
       "entrypoint": "scripts/visual/diff_visual_snapshots.py",
       "description": "Compares baseline (before) and candidate (after) screenshots, highlighting layout shifts and generating tri-panel visual proof.",
       "args": ["<BASELINE_IMG>", "<CANDIDATE_IMG>", "[--output-diff DIFF]", "[--side-by-side SBS]"]
+    },
+    {
+      "name": "diff_gtm_containers",
+      "entrypoint": "scripts/network/diff_gtm_containers.py",
+      "description": "Compares Live vs Staging GTM containers (DataLayer variables, Custom JS, tag events) to catch staging-pass / prod-fail tracking drift.",
+      "args": ["--live <GTM_ID_OR_FILE>", "--staging <GTM_ID_OR_FILE>", "[--search TERM]", "[--output JSON]"]
     },
     {
       "name": "sanitize_browser_session",

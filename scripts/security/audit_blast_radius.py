@@ -70,20 +70,19 @@ def extract_declared_files(task_dir):
         in_files_section = False
         for line in lines:
             line_clean = line.strip()
-            # Detect section 3 header
-            if re.match(r"^##\s*(?:3\.|Targeted\s*Files|Architecture\s*Plan)", line_clean, re.IGNORECASE):
+            # Scan Sections 1, 2, 3 (Affected Files, Expected File Changes, Solution/Targeted Files)
+            if re.match(r"^##\s*(?:1\.|2\.|3\.|Affected\s*Files|Expected\s*File\s*Changes|Targeted\s*Files|Architecture\s*Plan)", line_clean, re.IGNORECASE):
                 in_files_section = True
                 continue
-            elif in_files_section and re.match(r"^##\s+[0-9]", line_clean):
+            elif in_files_section and re.match(r"^##\s*[4-9]", line_clean):
                 in_files_section = False
                 break
 
             if in_files_section:
-                # Find backtick enclosed file paths
+                # Find backtick enclosed file paths (avoid shell commands or plain symbols without path separator)
                 matches = re.findall(r"`([^`]+?\.[a-zA-Z0-9]+)`", line)
                 for m in matches:
-                    # Ignore commands or generic filenames
-                    if not re.search(r"\s", m) and "/" in m or "." in m:
+                    if not re.search(r"\s", m) and "/" in m:
                         declared.add(m.strip("/"))
     except Exception as e:
         print(f"[Warning] Failed parsing 02 plan: {e}", file=sys.stderr)
@@ -111,8 +110,38 @@ def detect_base_branch(repo_dir):
     return "main"
 
 
-def get_git_status(repo_dir, base_branch=None):
-    """Returns modified files across uncommitted working tree and task branch commits."""
+IGNORED_HARNESS_PATHS = (
+    "tasks/",
+    ".gemini/",
+    ".browser",
+    ".codegraph",
+    ".agents/",
+    ".codex/",
+    "AGENT.md",
+    "AGENTS.md",
+    "CLAUDE.md",
+    ".gemini.md",
+)
+
+
+def is_ignored_harness_path(path):
+    norm = path.strip("/")
+    return any(norm == p.strip("/") or norm.startswith(p) for p in IGNORED_HARNESS_PATHS)
+
+
+def get_current_branch(repo_dir):
+    try:
+        res = subprocess.run(
+            ["git", "-C", repo_dir, "branch", "--show-current"],
+            capture_output=True, text=True, check=False
+        )
+        return res.stdout.strip() if res.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+def get_git_status(repo_dir, base_branch=None, task_id=None):
+    """Returns modified files across uncommitted working tree and task branch commits (task-scoped on shared Epic branches)."""
     modified = set()
     # 1. Uncommitted working tree files
     try:
@@ -125,13 +154,34 @@ def get_git_status(repo_dir, base_branch=None):
                 path = line[3:].strip()
                 if " -> " in path:
                     path = path.split(" -> ")[1].strip()
-                if not path.startswith("tasks/") and not path.startswith(".gemini/"):
+                if not is_ignored_harness_path(path):
                     modified.add(path)
     except Exception as e:
         print(f"[Warning] Git status failed: {e}", file=sys.stderr)
 
     # 2. Committed branch changes compared to base branch (e.g. origin/master...HEAD)
     resolved_base = base_branch or detect_base_branch(repo_dir)
+    current_branch = get_current_branch(repo_dir)
+    is_shared_epic_branch = bool(
+        task_id and current_branch and task_id.lower() not in current_branch.lower()
+    )
+
+    if is_shared_epic_branch:
+        for ref_spec in [f"origin/{resolved_base}..HEAD", f"{resolved_base}..HEAD"]:
+            try:
+                log_res = subprocess.run(
+                    ["git", "-C", repo_dir, "log", ref_spec, f"--grep={task_id}", "--name-only", "--pretty=format:"],
+                    capture_output=True, text=True, check=False
+                )
+                if log_res.returncode == 0 and log_res.stdout.strip():
+                    for line in log_res.stdout.splitlines():
+                        path = line.strip()
+                        if path and not is_ignored_harness_path(path):
+                            modified.add(path)
+                    return sorted(list(modified))
+            except Exception:
+                pass
+
     for ref_spec in [f"origin/{resolved_base}...HEAD", f"{resolved_base}...HEAD", "HEAD~1...HEAD"]:
         try:
             diff_res = subprocess.run(
@@ -141,7 +191,7 @@ def get_git_status(repo_dir, base_branch=None):
             if diff_res.returncode == 0 and diff_res.stdout.strip():
                 for line in diff_res.stdout.splitlines():
                     path = line.strip()
-                    if path and not path.startswith("tasks/") and not path.startswith(".gemini/"):
+                    if path and not is_ignored_harness_path(path):
                         modified.add(path)
                 if modified:
                     break
@@ -230,11 +280,16 @@ def scan_secrets(diff_text, rules):
     return violations
 
 
-def audit_blast_radius(declared_files, modified_files, core_patterns):
+def audit_blast_radius(declared_files, modified_files, core_patterns, repo_slug=None):
     violations = []
     core_regexes = [re.compile(p) for p in core_patterns]
 
     declared_set = set(os.path.normpath(f) for f in declared_files)
+    if repo_slug:
+        prefix = f"{repo_slug}/"
+        for f in list(declared_set):
+            if f.startswith(prefix):
+                declared_set.add(os.path.normpath(f[len(prefix):]))
 
     for mod in modified_files:
         norm_mod = os.path.normpath(mod)
@@ -280,12 +335,14 @@ def main():
     repo_dir = os.path.abspath(args.repo_dir)
 
     rules = load_rules(repo_dir)
+    task_id = os.path.basename(task_dir) if task_dir != repo_dir else None
     declared_files = extract_declared_files(task_dir)
-    modified_files = get_git_status(repo_dir, base_branch=args.base_branch)
+    modified_files = get_git_status(repo_dir, base_branch=args.base_branch, task_id=task_id)
     diff_text = get_git_diff(repo_dir, base_branch=args.base_branch)
 
     secret_violations = scan_secrets(diff_text, rules)
-    blast_violations = audit_blast_radius(declared_files, modified_files, rules.get("core_file_patterns", []))
+    repo_slug = os.path.basename(os.path.abspath(repo_dir))
+    blast_violations = audit_blast_radius(declared_files, modified_files, rules.get("core_file_patterns", []), repo_slug=repo_slug)
 
     all_violations = secret_violations + blast_violations
 

@@ -16,12 +16,14 @@
 import argparse
 import datetime
 import hashlib
+import http.cookiejar
 import json
 import os
 import re
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -152,7 +154,7 @@ def extract_task_diff_targets(repo_dir, base_branch, task_dir=None):
                                 targets["template_markers"].append(c)
                                 break
                     elif data_m:
-                        attr_str = f"[{data_m.group(1)}]"
+                        attr_str = data_m.group(1)
                         if attr_str not in targets["template_markers"]:
                             targets["template_markers"].append(attr_str)
     except Exception as e:
@@ -180,10 +182,50 @@ def fetch_url_content(url, timeout=10):
 
     req = urllib.request.Request(cache_busted_url, headers=headers)
     t0 = time.time()
-    with urllib.request.urlopen(req, timeout=timeout) as response:
+    cookie_jar = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cookie_jar))
+    with opener.open(req, timeout=timeout) as response:
         content = response.read().decode("utf-8", errors="ignore")
         elapsed = time.time() - t0
         return content, response.status, elapsed, response.headers
+
+
+def fetch_via_cdp(url, repo_dir):
+    """Fetches rendered DOM HTML and active Shopify theme ID via _cdp_helper.js when HTTP probing is rate-limited (429/403) or cookie-redirected."""
+    helper = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "visual", "_cdp_helper.js"))
+    if not os.path.exists(helper):
+        raise RuntimeError(f"CDP helper not found: {helper}")
+    node_script = (
+        "const { openCdpSession } = require(process.argv[1]);"
+        "(async () => {"
+        "  const url = process.argv[2];"
+        "  const repoDir = process.argv[3];"
+        "  const t0 = Date.now();"
+        "  const s = await openCdpSession({ repoDir });"
+        "  try {"
+        "    await s.send('Page.enable');"
+        "    await s.send('Runtime.enable');"
+        "    await s.send('Page.navigate', { url });"
+        "    await new Promise(r => setTimeout(r, 2800));"
+        "    const r = await s.send('Runtime.evaluate', {"
+        "      expression: 'JSON.stringify({ html: document.documentElement.outerHTML, themeId: window.Shopify && window.Shopify.theme ? String(window.Shopify.theme.id) : null })',"
+        "      returnByValue: true"
+        "    });"
+        "    const data = JSON.parse(r.result.value);"
+        "    data.elapsed = (Date.now() - t0) / 1000;"
+        "    data.source = s.source;"
+        "    process.stdout.write(JSON.stringify(data));"
+        "  } finally { await s.cleanup(); }"
+        "})().catch(e => { console.error(e.message || e); process.exit(1); });"
+    )
+    res = subprocess.run(
+        ["node", "-e", node_script, helper, url, repo_dir or "."],
+        capture_output=True, text=True, timeout=25, check=False
+    )
+    if res.returncode != 0 or not res.stdout.strip():
+        raise RuntimeError(res.stderr.strip() or "CDP fetch returned empty output")
+    payload = json.loads(res.stdout)
+    return payload.get("html", ""), payload.get("themeId"), float(payload.get("elapsed", 1.0)), payload.get("source", "cdp")
 
 
 def query_cdp_session(port, url, expected_theme_id=None):
@@ -214,7 +256,7 @@ def extract_expected_theme_id(url):
     return None
 
 
-def poll_remote_preview(url, targets, timeout_secs=30, interval_secs=3):
+def poll_remote_preview(url, targets, timeout_secs=30, interval_secs=3, repo_dir="."):
     """
     Polls remote preview URL with exponential backoff until:
     1. Expected asset / template marker is confirmed on remote
@@ -225,6 +267,7 @@ def poll_remote_preview(url, targets, timeout_secs=30, interval_secs=3):
     start_time = time.time()
     attempts = 0
     current_interval = interval_secs
+    used_cdp = False
 
     last_error = None
     target_summary = "General Theme Preview"
@@ -237,9 +280,24 @@ def poll_remote_preview(url, targets, timeout_secs=30, interval_secs=3):
 
     while (time.time() - start_time) < timeout_secs:
         attempts += 1
-        elapsed_loop = time.time() - start_time
         try:
-            html_content, status_code, req_time, headers = fetch_url_content(url)
+            html_content = ""
+            status_code = 200
+            req_time = 0.0
+            cdp_theme_id = None
+
+            if not used_cdp:
+                try:
+                    html_content, status_code, req_time, headers = fetch_url_content(url)
+                except urllib.error.HTTPError as he:
+                    if he.code in (403, 429):
+                        used_cdp = True
+                    else:
+                        raise
+
+            if used_cdp:
+                html_content, cdp_theme_id, req_time, _ = fetch_via_cdp(url, repo_dir)
+                status_code = 200
 
             # Check 1: Server errors (502, 504)
             if status_code in [502, 503, 504]:
@@ -248,13 +306,21 @@ def poll_remote_preview(url, targets, timeout_secs=30, interval_secs=3):
                 current_interval = min(current_interval * 1.2, 6.0)
                 continue
 
-            # Check 2: Theme ID assertion if applicable
+            # Check 2: Theme ID assertion if applicable (fallback to CDP if plain HTTP dropped preview cookie)
             theme_matched = True
             if expected_theme_id:
                 theme_pattern = rf'(?:themeId["\':\s]+|theme_id["\':\s]+|"id":\s*){expected_theme_id}'
-                if not re.search(theme_pattern, html_content) and expected_theme_id not in html_content:
-                    theme_matched = False
-                    last_error = f"Theme ID {expected_theme_id} not observed in rendered response"
+                if cdp_theme_id:
+                    theme_matched = (str(cdp_theme_id) == str(expected_theme_id))
+                elif not re.search(theme_pattern, html_content) and expected_theme_id not in html_content:
+                    if not used_cdp:
+                        used_cdp = True
+                        html_content, cdp_theme_id, req_time, _ = fetch_via_cdp(url, repo_dir)
+                        theme_matched = (str(cdp_theme_id) == str(expected_theme_id)) if cdp_theme_id else (expected_theme_id in html_content)
+                    else:
+                        theme_matched = False
+                if not theme_matched:
+                    last_error = f"Theme ID {expected_theme_id} not observed in rendered response (saw {cdp_theme_id or 'other'})"
 
             # Check 3: Template marker assertion
             marker_matched = True
@@ -372,7 +438,8 @@ def main():
         url=args.url,
         targets=targets,
         timeout_secs=args.timeout,
-        interval_secs=args.interval
+        interval_secs=args.interval,
+        repo_dir=repo_dir,
     )
 
     receipt["url"] = args.url

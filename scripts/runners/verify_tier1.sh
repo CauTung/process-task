@@ -8,15 +8,32 @@
 
 set -euo pipefail
 
-TARGET_DIR="${1:-.}"
+TARGET_DIR="."
+DOCKER_SVC=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --docker-service) DOCKER_SVC="${2:-}"; shift 2 ;;
+        *) [ "$TARGET_DIR" = "." ] && TARGET_DIR="$1"; shift ;;
+    esac
+done
 cd "$TARGET_DIR"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SKILL_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 TEMPLATE_LINTER="$SKILL_ROOT/scripts/syntax/lint_template_syntax.py"
+DIFF_QUALITY="$SKILL_ROOT/scripts/security/audit_diff_quality.py"
+DOCKER_HEALTH="$SKILL_ROOT/scripts/governance/audit_docker_health.py"
+
+run_in_env() {
+    if [ -n "$DOCKER_SVC" ]; then
+        docker compose exec -T "$DOCKER_SVC" sh -lc "$1"
+    else
+        bash -lc "$1"
+    fi
+}
 
 echo "=== TIER 1 LOCAL HEALTH AUDIT ==="
-echo "Target: $(pwd)"
+echo "Target: $(pwd)$( [ -n "$DOCKER_SVC" ] && echo " (Docker Service: $DOCKER_SVC)" )"
 
 PKG_MANAGER="npm"
 if [ -f "pnpm-lock.yaml" ]; then
@@ -137,12 +154,30 @@ if [ -f "package.json" ]; then
     fi
 fi
 
-# 3. PHP project
-if [ -f "composer.json" ] && [ "$BUILD_STATUS" = "SKIPPED" ]; then
+# 3. PHP project (host or inside --docker-service)
+if [ -f "composer.json" ]; then
     echo "Detected PHP / Composer project"
+    CHANGED_PHP=$(git diff --name-only HEAD 2>/dev/null | grep -E '\.php$' || true)
+    if [ -n "$CHANGED_PHP" ]; then
+        echo -n "Running PHP Syntax Check (php -l on diff)... "
+        T_START=$(date +%s)
+        PHP_OK=true
+        for pf in $CHANGED_PHP; do
+            [ -f "$pf" ] || continue
+            if ! run_in_env "php -l '$pf'" >/dev/null 2>&1; then
+                PHP_OK=false
+            fi
+        done
+        if [ "$PHP_OK" = true ]; then
+            LINT_STATUS="PASS"; LINT_CMD="php -l"; echo "PASS"
+        else
+            LINT_STATUS="FAILED"; LINT_CMD="php -l"; ALL_PASS=false; echo "FAILED"
+        fi
+        LINT_TIME="$(( $(date +%s) - T_START ))s"
+    fi
     if [ -f "vendor/bin/phpcs" ]; then
         echo -n "Running PHPCS... "
-        if vendor/bin/phpcs >/dev/null 2>&1; then
+        if run_in_env "vendor/bin/phpcs" >/dev/null 2>&1; then
             LINT_STATUS="PASS"; echo "PASS"
         else
             LINT_STATUS="FAILED"; ALL_PASS=false; echo "FAILED"
@@ -150,31 +185,102 @@ if [ -f "composer.json" ] && [ "$BUILD_STATUS" = "SKIPPED" ]; then
     fi
 fi
 
-# 4. Python Developer Tooling / Automation project
-if ([ -f "requirements.txt" ] || [ -f "pyproject.toml" ]) && [ ! -f "package.json" ]; then
+# 4. Python project (supports full-stack repos that also have package.json)
+if [ -f "requirements.txt" ] || [ -f "pyproject.toml" ]; then
     echo "Detected Python project"
-    if [ -d "tests" ]; then
+    if [ -d "tests" ] && [ "$TEST_STATUS" = "SKIPPED" ]; then
         echo -n "Running Python Tests... "
         T_START=$(date +%s)
         TEST_CMD="pytest / unittest"
-        if command -v pytest >/dev/null 2>&1 && pytest tests/ -q >/dev/null 2>&1; then
+        if run_in_env "command -v pytest >/dev/null 2>&1 && pytest tests/ -q" >/dev/null 2>&1; then
             TEST_STATUS="PASS"; echo "PASS"
-        elif python3 -m unittest discover tests/ >/dev/null 2>&1; then
+        elif run_in_env "python3 -m unittest discover tests/" >/dev/null 2>&1; then
             TEST_STATUS="PASS"; echo "PASS"
         else
             TEST_STATUS="FAILED"; ALL_PASS=false; echo "FAILED"
         fi
         TEST_TIME="$(( $(date +%s) - T_START ))s"
     fi
-    echo -n "Running Python Syntax Compilation... "
+    if [ "$LINT_STATUS" = "SKIPPED" ]; then
+        echo -n "Running Python Syntax Compilation... "
+        T_START=$(date +%s)
+        LINT_CMD="python3 -m py_compile"
+        if run_in_env "python3 -c \"import os, py_compile; [py_compile.compile(os.path.join(r, f), doraise=True) for r, _, fs in os.walk('.') if not any(p in r for p in ['venv', '.venv', '__pycache__', '.git', 'node_modules']) for f in fs if f.endswith('.py')]\"" >/dev/null 2>&1; then
+            LINT_STATUS="PASS"; echo "PASS"
+        else
+            LINT_STATUS="FAILED"; ALL_PASS=false; echo "FAILED"
+        fi
+        LINT_TIME="$(( $(date +%s) - T_START ))s"
+    fi
+fi
+
+# 5. Go / Rust / Dart-Flutter / Java-Kotlin (Stack-Agnostic)
+if [ -f "go.mod" ]; then
+    echo "Detected Go project"
     T_START=$(date +%s)
-    LINT_CMD="python3 -m py_compile"
-    if python3 -c "import os, py_compile; [py_compile.compile(os.path.join(r, f), doraise=True) for r, _, fs in os.walk('.') if not any(p in r for p in ['venv', '.venv', '__pycache__', '.git', 'node_modules']) for f in fs if f.endswith('.py')]" >/dev/null 2>&1; then
-        LINT_STATUS="PASS"; echo "PASS"
+    echo -n "Running go vet... "
+    if run_in_env "go vet ./..." >/dev/null 2>&1; then
+        LINT_STATUS="PASS"; LINT_CMD="go vet ./..."; echo "PASS"
     else
-        LINT_STATUS="FAILED"; ALL_PASS=false; echo "FAILED"
+        LINT_STATUS="FAILED"; LINT_CMD="go vet ./..."; ALL_PASS=false; echo "FAILED"
     fi
     LINT_TIME="$(( $(date +%s) - T_START ))s"
+    if [ "$TEST_STATUS" = "SKIPPED" ]; then
+        T_START=$(date +%s)
+        echo -n "Running go test... "
+        if run_in_env "go test ./..." >/dev/null 2>&1; then
+            TEST_STATUS="PASS"; TEST_CMD="go test ./..."; echo "PASS"
+        else
+            TEST_STATUS="FAILED"; TEST_CMD="go test ./..."; ALL_PASS=false; echo "FAILED"
+        fi
+        TEST_TIME="$(( $(date +%s) - T_START ))s"
+    fi
+fi
+
+if [ -f "Cargo.toml" ]; then
+    echo "Detected Rust project"
+    T_START=$(date +%s)
+    echo -n "Running cargo check... "
+    if run_in_env "cargo check --quiet" >/dev/null 2>&1; then
+        BUILD_STATUS="PASS"; BUILD_CMD="cargo check"; echo "PASS"
+    else
+        BUILD_STATUS="FAILED"; BUILD_CMD="cargo check"; ALL_PASS=false; echo "FAILED"
+    fi
+    BUILD_TIME="$(( $(date +%s) - T_START ))s"
+fi
+
+if [ -f "pubspec.yaml" ]; then
+    echo "Detected Dart / Flutter project"
+    T_START=$(date +%s)
+    echo -n "Running dart analyze... "
+    if run_in_env "dart analyze" >/dev/null 2>&1; then
+        LINT_STATUS="PASS"; LINT_CMD="dart analyze"; echo "PASS"
+    else
+        LINT_STATUS="FAILED"; LINT_CMD="dart analyze"; ALL_PASS=false; echo "FAILED"
+    fi
+    LINT_TIME="$(( $(date +%s) - T_START ))s"
+fi
+
+# 6. Senior Diff Risk Scanner (SQL/Shell injection, N+1, missing timeouts, swallowed errors)
+DIFF_STATUS="SKIPPED"
+if [ -f "$DIFF_QUALITY" ]; then
+    if python3 "$DIFF_QUALITY" "$TARGET_DIR"; then
+        DIFF_STATUS="PASS"
+    else
+        DIFF_STATUS="FAILED"
+        ALL_PASS=false
+    fi
+fi
+
+# 7. Read-only Docker Stack Health (when compose file exists)
+DOCKER_STATUS="SKIPPED"
+if [ -f "$DOCKER_HEALTH" ] && ([ -f "docker-compose.yml" ] || [ -f "docker-compose.yaml" ] || [ -f "compose.yml" ] || [ -f "compose.yaml" ]); then
+    if python3 "$DOCKER_HEALTH" "$TARGET_DIR"; then
+        DOCKER_STATUS="PASS"
+    else
+        DOCKER_STATUS="FAILED"
+        ALL_PASS=false
+    fi
 fi
 
 echo ""
@@ -195,4 +301,12 @@ fi
 if [ "$TEST_STATUS" != "SKIPPED" ]; then
     echo "  - Scoped Tests: $TEST_STATUS ($TEST_CMD in $TEST_TIME)"
 fi
-echo "  - Debug Residue Check: PASS (zero console.log/debugger residue)"
+if [ "$DIFF_STATUS" != "SKIPPED" ]; then
+    echo "  - Senior Diff Risk Audit: $DIFF_STATUS"
+fi
+if [ "$DOCKER_STATUS" != "SKIPPED" ]; then
+    echo "  - Docker Stack Health: $DOCKER_STATUS"
+fi
+if [ "$ALL_PASS" != true ]; then
+    exit 1
+fi

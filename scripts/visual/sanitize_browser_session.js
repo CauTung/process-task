@@ -7,7 +7,7 @@
 // ==============================================================================
 
 const fs = require('fs');
-const { openCdpSession } = require('./_cdp_helper');
+const { openCdpSession, dismissObstructions } = require('./_cdp_helper');
 
 const args = process.argv.slice(2);
 if (args.length === 0 || args[0].startsWith('--')) {
@@ -110,27 +110,7 @@ async function main() {
     // Dismiss Overlays (Zero-Obstruction Law)
     if (dismissOverlays) {
       console.log("[Zero-Obstruction] Dismissing preview bars, cookie banners and newsletter overlays...");
-      await send('Runtime.evaluate', {
-        expression: `
-          (() => {
-            // Remove Shopify preview bar
-            const pbar = document.querySelector('#PBarNextFrameWrapper, #admin-bar-iframe, iframe[src*="preview_bar"]');
-            if (pbar) pbar.remove();
-
-            // Dismiss common modals & backdrops
-            const popups = document.querySelectorAll('.modal, .popup, .newsletter-popup, [id*="klaviyo"], [class*="privy"], .cc-banner, #onetrust-banner-sdk');
-            popups.forEach(p => {
-              p.style.display = 'none';
-              p.style.visibility = 'hidden';
-            });
-
-            // Re-enable document scroll if modal froze it
-            document.body.style.overflow = 'auto';
-            document.documentElement.style.overflow = 'auto';
-          })()
-        `
-      });
-      await new Promise(r => setTimeout(r, 500));
+      await dismissObstructions(send);
     }
 
     // Capture clean screenshot if requested

@@ -66,12 +66,10 @@ fi
 echo "Capturing ${#TARGET_VIEWPORTS[@]} responsive viewports for: $URL (Preset: $PRESET_GROUP)"
 echo "Destination: $OUT_DIR (Prefix: ${ROUND}_${AC_ID})"
 
-# Prefer CDP capture via _cdp_helper.js when node + (.browser or --cdp) is available
+# Prefer CDP capture via _cdp_helper.js whenever Node is available (uses .browser/, --cdp, or ephemeral headless)
 USE_CDP=false
 if command -v node >/dev/null 2>&1; then
-    if [ -n "$CDP_URL" ] || [ -f "$REPO_DIR/.browser/bin/chrome.sh" ] || [ -f ".browser/bin/chrome.sh" ]; then
-        USE_CDP=true
-    fi
+    USE_CDP=true
 fi
 
 if [ "$USE_CDP" = true ]; then
@@ -80,7 +78,7 @@ if [ "$USE_CDP" = true ]; then
 const fs = require('fs');
 const path = require('path');
 const [helperPath, url, outDir, round, acId, viewportsCsv, repoDir, cdpArg] = process.argv.slice(2);
-const { openCdpSession } = require(helperPath);
+const { openCdpSession, dismissObstructions } = require(helperPath);
 
 (async () => {
   const session = await openCdpSession({ repoDir, cdp: cdpArg || undefined });
@@ -88,8 +86,10 @@ const { openCdpSession } = require(helperPath);
   console.log(`  [CDP] Attached via ${session.source}`);
   try {
     await send('Page.enable');
+    await send('Runtime.enable');
     await send('Page.navigate', { url });
     await new Promise(r => setTimeout(r, 2500));
+    await dismissObstructions(send);
 
     for (const entry of viewportsCsv.split(';').filter(Boolean)) {
       const [vpName, dim] = entry.split('|');

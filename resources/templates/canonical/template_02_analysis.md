@@ -12,7 +12,10 @@
 ## 1. Requirement Analysis & Impacted Areas
 - **Summary Analysis**: Detailed technical breakdown of verified root cause / what needs to be changed.
 - **Verified Technical Specs / Contracts**:
-  - [Concrete verified specs: Figma tokens/spacing/breakpoints (for UI); Schema fields/API contract/fallbacks (for Data); or Preconditions/State transitions (for Logic)].
+  - [Concrete verified specs: Figma/Design Oracle tokens/breakpoints (for UI); Schema fields/API contract/fallbacks (for Data); or Preconditions/State transitions (for Logic)].
+- **Source-of-Truth & Drift Check** *(DEEP/CRITICAL/Multi-Repo — omit if N/A)*:
+  - Authoritative source & latest ADR verified: [None | Confirmed against `<doc/ADR>` — zero drift / drift flagged: `...`]
+  - Staging-vs-Prod & Out-of-Git Parity (GTM/Admin/CMS/Branches): [Aligned | Discrepancy: `...`]
 - **Cross-Task Collision / History Check**:
   - `file1.ext`: [No collision | Touched in task XXX — Gotchas: ...]
 - **Affected Files / Components**:
@@ -41,6 +44,11 @@
   - Form validation, 4 UI States (Loading skeleton, Empty, Error with retry, Success), basic security (no hardcoded secrets or PII logging), and context-aware code hygiene (Greenfield: 100% data-driven; Brownfield: follow existing patterns to minimize blast radius; Zero fabricated defaults).
 - **Spec / Design Discrepancy Note (if applicable)**:
   - [None | Discrepancy detected: <Point of spec/design error or infeasibility> -> Alternative proposed: <Alternative solution> -> User approval status].
+- **Staff Invariants & Failure Boundaries** *(DEEP/CRITICAL only — omit for FAST/simple UI)*:
+  - State Machine & Fail-Closed Sentinels: [404 vs 5xx/timeout, sentinel values like `'0'`/`null`, forbidden transitions]
+  - Concurrency, Lock Order & Idempotency: [Lock order, `409` stale guard, double-submit/`F5`/webhook dedup]
+  - AuthZ & Ownership Matrix: [`401` unauth | `403` wrong role | `404` foreign owner/IDOR | role levels]
+  - Hidden System Bounds: [3rd-party pagination limits, UTC vs local-day timezone cutoffs, event bubbling/capture]
 - **Technical Risks & Edge Cases**:
   - Direct risks (breaking changes, null/empty states, mobile responsiveness, performance).
 - **Mitigation Plan**:
@@ -51,15 +59,19 @@
 - **Approved / Contractual Budget**: X.Xh / X SP (or N/A)
 - **Independent Engineering Estimate (ET)**: Y.Yh (or Total: Y.Yh — Dev: D.Dh | QA: Q.Qh)
 - **Variance**: [On track / +/- Z.Zh - Note: If ET exceeds budget, highlight scope adjustment or phased delivery]
-- **Breakdown** (English, concise, 1 line per applicable item):
-  - Technical Investigation & Solution Analysis: 0.5h
+- **Breakdown** (English, concise, zero emojis, hours ONLY on the 3 main phases — no sub-item hour splits, no unsolicited deep technical jargon):
+  - Technical Investigation & Solution Analysis: X.Xh
+    - <Concise work-item summary>
+    - <Concise work-item summary>
   - Implementation: X.Xh
+    - <Concise work-item summary>
+    - <Concise work-item summary>
   - Dev Self-Test: X.Xh
-- **Scope Summary** *(Optional - Include when boundaries need to be locked against scope creep)*:
-  - <Concise bullet of included boundary>
-- **Clarifying Questions & Assumptions** *(Include ONLY when genuine business/scope ambiguities exist that cannot be verified from the codebase, configs, or ticket ACs; if verifiable from code/specs, self-verify and adopt directly as confirmed facts — NEVER invent filler assumptions; omit entirely if 100% clear)*:
-  - `[Blocking]` <Business logic or scope question that cannot be answered from code and must be resolved before coding>?
-  - `[Non-blocking]` <Edge-case behavior not covered by code/ticket>? — Assumed: <Recommended default behavior/boundary>.
+    - <Concise verification / regression summary>
+    - <Concise verification / regression summary>
+- **Clarifying Questions & Assumptions** *(Include ONLY genuine external business/scope ambiguities. Check codebase, configs, and live storefront first; for Admin/CMS/dashboard checks the agent cannot access directly — e.g. Shopify Admin Theme Editor — ALWAYS ask the user first before escalating to PM/Client; omit any question resolvable by self-check or user access; omit section entirely if 100% clear)*:
+  - `[Blocking]` <Business logic or scope question that cannot be answered from code/user access and must be resolved before coding>?
+  - `[Non-blocking]` <Edge-case scope question not covered by code/ticket>? — Assumed: <Recommended default behavior/boundary>.
 - **Test Data Hygiene & Client Preconditions**:
   - Dev test data cleanup mandate: [Confirmed: will delete or draft test records post-verification]
   - Action required from client: [None | Requires client/admin setup: <Summary>]

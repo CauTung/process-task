@@ -11,7 +11,7 @@
 
 - **3 Lăng Kính Yêu Cầu (`01_requirement.md`)**: Tách biệt rành mạch góc nhìn **BA** (giá trị thương mại, logic biên, state machine), **Adversarial QA** (viewport 360px–430px, đa store, rage-click, intermediate states, sibling DOM), và **End-User** (loading/error feedback, touch target ≥ 44px, tỷ lệ ảnh, zero layout shift).
 - **2 Cổng Thẩm Định & 6 Hồ Sơ Rủi Ro**: `INVESTIGATE / ET-ONLY`, `FAST`, `BUILD`, `DEEP`, `CRITICAL` (bắt buộc Subagent độc lập ở Gate 1 & Gate 2), và `EPIC` (tự rã thành sub-tasks ≤ 24h trong `subtasks/<slug>/`).
-- **Trình Điều Phối Thống Nhất (`scripts/pt.py`)**: Gom 19 script lẻ thành 4 lệnh trọn gói (`init`, `check-local`, `check-ui`, `handover`), tự động bám vào session Chrome riêng của từng repo (`.browser/bin/chrome.sh`) để giữ nguyên đăng nhập, storefront password và preview cookies.
+- **Trình Điều Phối Thống Nhất (`scripts/pt.py`)**: Gom các lệnh kiểm thử thành 8 lệnh (`init`, `check-local`, `check-ui`, `check-perf`, `check-api`, `check-db`, `handover`, `restore`), hỗ trợ **Docker-first & stack-agnostic** (Web, API, DB, Worker/App), tự nhận diện subrepo trên dự án multi-repo, mirror 1 chiều sang `~/.gemini/task-archive/`, bám session `.browser/bin/chrome.sh`, chạy **Dual-Fresh** (375px + 1440px) và **Auto Live Baseline Diff**.
 - **Khép Kín Với `task-sync`**: `task-sync` đồng bộ ticket (`00_*_ticket.md`), tạo cây `evidence/` và cập nhật `feedback_ledger.json`; `process-task` điều phối xử lý delta nhiều vòng (`Feedback Delta Mode`) và kiểm định chất lượng comment trước khi đẩy lên tracker.
 
 > [!NOTE]
@@ -89,15 +89,21 @@ python3 scripts/pt.py init TASK-1024
 python3 scripts/pt.py init TASK-1024 --et-only     # Chỉ tạo 01 + 02 cho task báo ET / điều tra
 python3 scripts/pt.py init EPIC-230 --epic         # Khởi tạo Epic
 
-# 2. Kiểm tra cục bộ trước khi đẩy code (Tier 1 + Liquid/Stencil lint + Blast Radius + Diff Hash)
+# 2. Kiểm tra cục bộ trước khi đẩy code (Tier 1 + Diff Quality + Docker Health + Blast Radius + Diff Hash)
 python3 scripts/pt.py check-local TASK-1024 --repo /path/to/repo
+python3 scripts/pt.py check-local TASK-1024 --repo /path/to/repo --docker-service api
 
 # 3. Kiểm tra giao diện & hình học trên Remote Preview / Staging / Local
 python3 scripts/pt.py check-ui TASK-1024 "https://store.example.com/products/demo" \
   --repo /path/to/repo --mode preview --theme-id 139045732455 \
   --selector ".product-form" --order ".copy above .video" --dual-context
 
-# 4. Kiểm toán hồ sơ & xuất comment bàn giao chuẩn QA (vào evidence/changelog/handover.md)
+# 4. Kiểm tra hiệu năng, rò rỉ bộ nhớ, API contract & an toàn DB (Docker-first, stack-agnostic)
+python3 scripts/pt.py check-perf TASK-1024 --url "http://localhost:3000" --runs 3 --leak-cycles 3 --docker-stats
+python3 scripts/pt.py check-api TASK-1024 "http://localhost:8080/api/items" --expect-field "items.length>0" --probe-auth-guard --runs 20 --concurrency 5
+python3 scripts/pt.py check-db TASK-1024 --repo /path/to/repo --explain "SELECT id FROM orders LIMIT 5" --db-health
+
+# 5. Kiểm toán hồ sơ & xuất comment bàn giao chuẩn QA (vào evidence/changelog/handover.md)
 python3 scripts/pt.py handover TASK-1024
 ```
 
@@ -113,7 +119,7 @@ python3 -m unittest -v tests/test_skill_scripts.py
 
 ```text
 process-task/
-├── SKILL.md                              # Hướng dẫn điều phối lõi (< 30 KB, đọc trọn 1 lần)
+├── SKILL.md                              # Hướng dẫn điều phối lõi (~17 KB, đọc gọn 1 lần)
 ├── README.md                             # Tài liệu tổng quan kiến trúc & CLI
 ├── skill.json                            # Manifest chuẩn môi trường & entrypoint các tools
 ├── .gitignore                            # Loại cache python, .browser/, node_modules, scratch
@@ -130,24 +136,32 @@ process-task/
 │   ├── feedback_ledger.schema.json
 │   └── visual_diff_receipt.schema.json
 ├── scripts/
-│   ├── README.md                         # Danh mục chi tiết 19 script
-│   ├── pt.py                             # CLI điều phối thống nhất (init, check-local, check-ui, handover)
+│   ├── README.md                         # Danh mục chi tiết script
+│   ├── pt.py                             # CLI điều phối thống nhất (init, check-local, check-ui, check-perf, check-api, check-db, handover, restore)
 │   ├── syntax/
 │   │   └── lint_template_syntax.py       # Linter Shopify Liquid & BigCommerce Stencil Handlebars
 │   ├── visual/
-│   │   ├── _cdp_helper.js                # Bộ kết nối CDP dùng chung (.browser/ session hoặc fallback)
+│   │   ├── _cdp_helper.js                # Bộ kết nối CDP & UX action runner dùng chung
+│   │   ├── check_ui_bundle.js            # Engine Dual-Fresh + UX + Auto Live Baseline Diff + Batch Sweep
+│   │   ├── audit_web_vitals.js           # Profiler Core Web Vitals (p50/p95/CV%), waterfall & GC memory leak
 │   │   ├── assert_runtime_geometry.js    # Kiểm tra thứ tự không gian, row-packing, single-line, dual-context
 │   │   ├── audit_ui_page.js              # Quét overflow, ảnh vỡ/méo, touch target, console errors
 │   │   ├── capture_responsive_viewports.sh # Chụp ảnh đa màn hình qua CDP hoặc headless Chrome
 │   │   ├── diff_visual_snapshots.py      # So sánh ảnh Before/After & xuất tri-panel proof
 │   │   ├── extract_reference_styles.js   # Trích xuất CSS DNA từ UI chuẩn trên live
 │   │   └── sanitize_browser_session.js   # Xóa preview cookies, assert live theme, ẩn popup chắn màn hình
+│   ├── perf/
+│   │   └── audit_performance.py          # Profiler Web Vitals + CLI/Docker benchmark + bundle/image size + container burst
+│   ├── data/
+│   │   └── audit_db_safety.py            # Kiểm tra lock migration zero-downtime + EXPLAIN ANALYZE read-only + DB pool/locks
 │   ├── security/
-│   │   └── audit_blast_radius.py         # Kiểm tra rò rỉ secret & file sửa ngoài phạm vi 02
+│   │   ├── audit_blast_radius.py         # Kiểm tra rò rỉ secret & file sửa ngoài phạm vi 02
+│   │   └── audit_diff_quality.py         # Quét rủi ro diff (+ lines): SQLi, shell injection, N+1, thiếu timeout, nuốt lỗi
 │   ├── network/
-│   │   ├── audit_api_contract.py         # Kiểm tra HTTP status, latency, CDN cache & payload
+│   │   ├── audit_api_contract.py         # Kiểm tra REST/GraphQL contract, breaking-change diff, auth guard & burst p95/p99
 │   │   └── probe_remote_receipt.py       # Gatekeeper chờ remote preview/CDN nhận asset mới (max 30s)
 │   ├── governance/
+│   │   ├── audit_docker_health.py        # Kiểm tra read-only Docker container (OOMKilled, unhealthy, restart loop, crash log)
 │   │   ├── audit_shopify_fleet.py        # Quét toolchain & git base đa dự án Shopify
 │   │   ├── audit_task_health.py          # Kiểm toán hygiene, khớp Status 01 <-> Verdict 03 & file evidence
 │   │   ├── detect_toolchain.py           # Nhận diện framework, package manager & archetype (< 15ms)
@@ -158,7 +172,7 @@ process-task/
 │   │   ├── diff_fingerprint.sh           # Sinh SHA-256 deterministic của commit + working diff
 │   │   └── git_preflight.sh              # Kiểm tra branch & working tree trước khi sửa code
 │   └── runners/
-│       └── verify_tier1.sh               # Chạy trọn bộ Tier 1 (build, lint, type-check, test, template syntax)
+│       └── verify_tier1.sh               # Chạy trọn bộ Tier 1 đa ngôn ngữ/Docker (build, lint, test, diff quality, docker health)
 ├── references/                           # Tài liệu chuyên sâu nạp theo nhu cầu (lazy-load)
 │   ├── code_hygiene_conventions.md
 │   ├── epic_decomposition.md

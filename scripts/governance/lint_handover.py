@@ -111,7 +111,22 @@ def lint_comment(text):
                 "message": f"Found instruction instructing QA to run scripts: `{m.group(0)}`. Guide QA via visual UI actions or friendly browser extensions (Omnibug, Dataslayer)."
             })
 
-    # 5. External Dependency without Action Required Block
+    # 5. Forbidden Local Filesystem / Task-Internal Paths in Tracker/Client Comments
+    local_path_pattern = re.compile(
+        r"(?:file:///[^\s\)\]`'\"]+|"
+        r"(?:/var/www|/home|/Users)/[^\s\)\]`'\"]+|"
+        r"(?<![A-Za-z0-9_./:-])(?:tasks|evidence)/[A-Za-z0-9_.*-]+(?:/[^\s\)\]`'\"]*)?)",
+        re.IGNORECASE,
+    )
+    local_hits = local_path_pattern.findall(text)
+    if local_hits:
+        issues.append({
+            "severity": "FAIL",
+            "rule": "NO_LOCAL_EVIDENCE_PATHS",
+            "message": f"Found local filesystem/task paths ({', '.join(local_hits[:3])}) that QA/PM cannot open on ClickUp/Jira. Upload files via `task_sync.py --attach` and link attachment URLs instead."
+        })
+
+    # 6. External Dependency without Action Required Block
     ext_triggers = [r"\bapp\b", r"\badmin\s+setting\b", r"\bmetafield\b", r"\btoggle\b", r"\bthird-party\b"]
     has_ext = any(re.search(t, text, re.IGNORECASE) for t in ext_triggers)
     has_action_block = "Action Required from Client" in text or "Action Required" in text
