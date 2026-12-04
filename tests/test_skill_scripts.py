@@ -22,7 +22,7 @@ class TestProcessTaskSkill(unittest.TestCase):
     def test_skill_md_fits_single_read_and_links_valid(self):
         skill_md = SKILL_ROOT / "SKILL.md"
         size = skill_md.stat().st_size
-        self.assertLess(size, 18000, f"SKILL.md ({size}B) should stay compact (<18KB)")
+        self.assertLess(size, 15500, f"SKILL.md ({size}B) should stay compact (<15.5KB)")
 
         text = skill_md.read_text(encoding="utf-8")
         for link in re.findall(r"\[[^\]]+\]\(([^)#\s]+)(?:#[^)\s]+)?\)", text):
@@ -32,9 +32,12 @@ class TestProcessTaskSkill(unittest.TestCase):
             self.assertTrue(target.exists(), f"Broken link in SKILL.md: {link}")
 
     def test_no_orphan_files_in_skill(self):
-        skill_md = (SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8")
+        catalog_text = "\n".join(
+            (SKILL_ROOT / p).read_text(encoding="utf-8")
+            for p in ("SKILL.md", "scripts/README.md", "resources/README.md")
+        )
         ignored_prefixes = ("tests/",)
-        ignored_exact = {"SKILL.md", "README.md", "skill.json", ".gitignore", "scripts/README.md", "resources/README.md"}
+        ignored_exact = {"SKILL.md", "README.md", "skill.json", ".gitignore", "scripts/README.md", "resources/README.md", "config/local.json"}
         for root, dirs, files in os.walk(SKILL_ROOT):
             dirs[:] = [d for d in dirs if d not in (".git", "__pycache__")]
             for fn in files:
@@ -43,8 +46,8 @@ class TestProcessTaskSkill(unittest.TestCase):
                     continue
                 base = os.path.basename(rel)
                 self.assertTrue(
-                    rel in skill_md or base in skill_md,
-                    f"Orphan file not referenced in SKILL.md: {rel}",
+                    rel in catalog_text or base in catalog_text,
+                    f"Orphan file not referenced in SKILL.md or catalog READMEs: {rel}",
                 )
 
     def test_scaffold_standard_epic_and_et_only(self):
@@ -54,6 +57,8 @@ class TestProcessTaskSkill(unittest.TestCase):
             self.assertEqual(r_std.returncode, 0, r_std.stderr)
             for fn in ("01_requirement.md", "02_analysis_and_estimation.md", "03_verification_and_handover.md"):
                 self.assertTrue((Path(tmp) / "STD-1" / fn).exists())
+            self.assertTrue((Path(tmp) / "STD-1" / "evidence" / ".probes").is_dir())
+            self.assertFalse((Path(tmp) / "STD-1" / "evidence" / "attempts").exists())
 
             r_et = run_tool(["bash", script, f"{tmp}/ET-1", "--et-only"])
             self.assertEqual(r_et.returncode, 0, r_et.stderr)
@@ -69,9 +74,9 @@ class TestProcessTaskSkill(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="pt_test_health_") as tmp:
             tdir = Path(tmp) / "TASK-1"
             (tdir / "evidence" / "screenshots").mkdir(parents=True)
-            (tdir / "evidence" / "probes").mkdir(parents=True)
+            (tdir / "evidence" / ".probes").mkdir(parents=True)
             (tdir / "evidence" / "screenshots" / "r1_ac1.png").write_bytes(b"png")
-            (tdir / "evidence" / "probes" / "ui_audit_r1_ac1.json").write_text('{"overall":"PASS"}', encoding="utf-8")
+            (tdir / "evidence" / ".probes" / "ui_audit_r1_ac1.json").write_text('{"overall":"PASS"}', encoding="utf-8")
 
             (tdir / "01_requirement.md").write_text("# [TASK-1] Sample\n- **Status**: COMPLETED\n", encoding="utf-8")
             (tdir / "03_verification_and_handover.md").write_text(
@@ -128,21 +133,24 @@ class TestProcessTaskSkill(unittest.TestCase):
     def test_lint_template_syntax_liquid(self):
         with tempfile.TemporaryDirectory(prefix="pt_test_syntax_") as tmp:
             good_liq = Path(tmp) / "good.liquid"
-            good_liq.write_text("{% if product.available %}<p>{{ product.title }}</p>{% endif %}\n", encoding="utf-8")
+            good_liq.write_text('{% if product.available and product.title contains "(Sale)" %}<p>{{ product.title }}</p>{% endif %}\n', encoding="utf-8")
             bad_liq = Path(tmp) / "bad.liquid"
-            bad_liq.write_text("{% if product.available %}<p>hi</p>{% end if %}\n", encoding="utf-8")
+            bad_liq.write_text("{% if (a == 1 or b == 2) %}<p>hi</p>{% end if %}\n", encoding="utf-8")
             good_hbs = Path(tmp) / "good.html"
             good_hbs.write_text("{{# if currency}}<p>AUD</p>{{/if}}\n", encoding="utf-8")
 
             linter = str(SKILL_ROOT / "scripts" / "syntax" / "lint_template_syntax.py")
             self.assertEqual(run_tool([sys.executable, linter, str(good_liq)]).returncode, 0)
             self.assertEqual(run_tool([sys.executable, linter, str(good_hbs)]).returncode, 0)
-            self.assertNotEqual(run_tool([sys.executable, linter, str(bad_liq)]).returncode, 0)
+            res_bad = run_tool([sys.executable, linter, str(bad_liq)])
+            self.assertNotEqual(res_bad.returncode, 0)
+            self.assertIn("LIQUID_GROUPING_PARENS", res_bad.stdout)
 
     def test_pt_orchestrator_init_and_handover(self):
         with tempfile.TemporaryDirectory(prefix="pt_test_cli_") as tmp:
             pt = str(SKILL_ROOT / "scripts" / "pt.py")
-            res_init = run_tool([sys.executable, pt, "init", "DEMO-1", "--repo", tmp, "--et-only", "--json"])
+            env = {**os.environ, "PT_DISABLE_ARCHIVE": "1"}
+            res_init = subprocess.run([sys.executable, pt, "init", "DEMO-1", "--repo", tmp, "--et-only", "--json"], env=env, text=True, capture_output=True)
             self.assertEqual(res_init.returncode, 0, res_init.stderr)
             payload = json.loads(res_init.stdout)
             self.assertEqual(payload["mode"], "et-only")
@@ -161,7 +169,7 @@ class TestProcessTaskSkill(unittest.TestCase):
                 "## 6. Closure\n",
                 encoding="utf-8",
             )
-            res_ho = run_tool([sys.executable, pt, "handover", str(tdir)])
+            res_ho = subprocess.run([sys.executable, pt, "handover", str(tdir)], env=env, text=True, capture_output=True)
             self.assertEqual(res_ho.returncode, 0, res_ho.stdout + res_ho.stderr)
             self.assertTrue((tdir / "evidence" / "changelog" / "handover.md").exists())
 
@@ -206,6 +214,10 @@ class TestProcessTaskSkill(unittest.TestCase):
             (sub / "src" / "app.scss").write_text("body{}\n", encoding="utf-8")
             run_tool(["git", "add", "."], cwd=str(sub))
             run_tool(["git", "commit", "-m", "init"], cwd=str(sub))
+            # Second commit on master from a previous unrelated task (must NOT leak via HEAD~1 fallback)
+            (sub / "src" / "prev_task.scss").write_text("p{}\n", encoding="utf-8")
+            run_tool(["git", "add", "."], cwd=str(sub))
+            run_tool(["git", "commit", "-m", "prev task on master"], cwd=str(sub))
             run_tool(["git", "checkout", "-b", "AQ-999"], cwd=str(sub))
             (sub / "src" / "app.scss").write_text("body{color:red;}\n", encoding="utf-8")
 
@@ -325,12 +337,15 @@ class TestProcessTaskSkill(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="pt_test_flow_") as tmp:
             tdir = Path(tmp) / "tasks" / "T-1"
             rdir = Path(tmp) / "subrepo"
-            (tdir / "evidence" / "probes").mkdir(parents=True)
+            (tdir / "evidence" / ".probes").mkdir(parents=True)
             rdir.mkdir()
-            flow_file = tdir / "evidence" / "probes" / "ux_flow_demo.js"
+            flow_file = tdir / "evidence" / ".probes" / "ux_flow_demo.js"
             flow_file.write_text("module.exports = async () => [];", encoding="utf-8")
-            resolved = pt_mod.resolve_task_or_repo_file("evidence/probes/ux_flow_demo.js", str(tdir), str(rdir))
+            resolved = pt_mod.resolve_task_or_repo_file("evidence/.probes/ux_flow_demo.js", str(tdir), str(rdir))
             self.assertEqual(Path(resolved).resolve(), flow_file.resolve())
+            # Backward-compat: legacy evidence/probes/ path also resolves to evidence/.probes/
+            resolved_legacy = pt_mod.resolve_task_or_repo_file("evidence/probes/ux_flow_demo.js", str(tdir), str(rdir))
+            self.assertEqual(Path(resolved_legacy).resolve(), flow_file.resolve())
 
     def test_audit_api_contract_senior_diff_auth_graphql_and_burst(self):
         import threading
@@ -460,7 +475,7 @@ class TestProcessTaskSkill(unittest.TestCase):
                     "--expect-field", "status==ok", "--runs", "4", "--concurrency", "2",
                 ], env=env, text=True, capture_output=True)
                 self.assertEqual(res_pt_api.returncode, 0, res_pt_api.stdout + res_pt_api.stderr)
-                self.assertTrue((Path(tmp) / "tasks" / "API-1" / "evidence" / "probes" / "api_receipt_default.json").exists())
+                self.assertTrue((Path(tmp) / "tasks" / "API-1" / "evidence" / ".probes" / "api_receipt_default.json").exists())
         finally:
             srv.shutdown()
             srv.server_close()
@@ -576,7 +591,7 @@ class TestProcessTaskSkill(unittest.TestCase):
                 env=env, text=True, capture_output=True,
             )
             self.assertEqual(res_p.returncode, 0, res_p.stdout + res_p.stderr)
-            receipts = list((ws / "tasks" / "PERF-1" / "evidence" / "probes").glob("perf_receipt_*.json"))
+            receipts = list((ws / "tasks" / "PERF-1" / "evidence" / ".probes").glob("perf_receipt_*.json"))
             self.assertTrue(receipts, "Expected perf_receipt_*.json to be created")
             pdata = json.loads(receipts[0].read_text(encoding="utf-8"))
             self.assertIn(pdata["verdict"], ("PASS", "PASS_WITH_WARNINGS"))
@@ -710,6 +725,220 @@ class TestProcessTaskSkill(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+    def test_search_hygiene_hidden_probes_attempts_and_script_guard(self):
+        pt = str(SKILL_ROOT / "scripts" / "pt.py")
+        audit = str(SKILL_ROOT / "scripts" / "governance" / "audit_task_health.py")
+
+        with tempfile.TemporaryDirectory(prefix="pt_test_hygiene_") as tmp:
+            # 1. Single-repo git: pt init writes to .git/info/exclude (zero git status noise)
+            git_repo = Path(tmp) / "single-repo"
+            git_repo.mkdir()
+            subprocess.run(["git", "init", "-q", str(git_repo)], check=True)
+            archive_root = Path(tmp) / "archive"
+            env = {**os.environ, "PT_ARCHIVE_DIR": str(archive_root)}
+
+            res_init = subprocess.run(
+                [sys.executable, pt, "init", "HYG-1", "--repo", str(git_repo), "--json"],
+                env=env, text=True, capture_output=True,
+            )
+            self.assertEqual(res_init.returncode, 0, res_init.stderr)
+            exclude_txt = (git_repo / ".git" / "info" / "exclude").read_text(encoding="utf-8")
+            self.assertIn("tasks/*/evidence/", exclude_txt)
+            self.assertIn("tasks/*/raw_data*.json", exclude_txt)
+            self.assertFalse((git_repo / ".ignore").exists(), "Single git repo must not create untracked .ignore")
+            self.assertFalse((git_repo / ".gitignore").exists(), "Must not touch tracked .gitignore")
+
+            # 2. Multi-repo workspace root (no .git): pt init writes .ignore at workspace root
+            multi_ws = Path(tmp) / "multi-ws"
+            multi_ws.mkdir()
+            res_ws = subprocess.run(
+                [sys.executable, pt, "init", "HYG-2", "--repo", str(multi_ws)],
+                env=env, text=True, capture_output=True,
+            )
+            self.assertEqual(res_ws.returncode, 0, res_ws.stderr)
+            ignore_txt = (multi_ws / ".ignore").read_text(encoding="utf-8")
+            self.assertIn("tasks/*/evidence/", ignore_txt)
+            self.assertIn("tasks/*/raw_data*.json", ignore_txt)
+
+            # 3. audit_task_health allows evidence/.probes/ux_flow_*.js, blocks ad-hoc scripts & evidence/attempts/
+            tdir = git_repo / "tasks" / "HYG-1"
+            (tdir / "01_requirement.md").write_text("- **Status**: COMPLETED\n", encoding="utf-8")
+            (tdir / "03_verification_and_handover.md").write_text(
+                "- **Overall Verdict**: VERDICT: READY / PASS (1/1 PASS)\n"
+                "- [x] **AC 1**: PASS\n\n"
+                "## 5. QA & Stakeholder Handover Comment\n"
+                "### Option B: Final QA & Client Handover Comment\n"
+                "Hi @QA,\n\n"
+                "- Scenario 1: Visit https://example.com/pdp/demo and confirm layout.\n\n"
+                "## 6. Closure\n",
+                encoding="utf-8",
+            )
+            (tdir / "evidence" / ".probes" / "ux_flow_valid.js").write_text("module.exports = async () => [];", encoding="utf-8")
+            res_ok = run_tool([sys.executable, audit, str(tdir), "--json"])
+            self.assertEqual(res_ok.returncode, 0, res_ok.stdout)
+
+            # Stray script inside evidence/.probes/ -> FAIL
+            bad_probe = tdir / "evidence" / ".probes" / "verify_uat.mjs"
+            bad_probe.write_text("console.log(1);", encoding="utf-8")
+            res_bad_probe = run_tool([sys.executable, audit, str(tdir), "--json"])
+            self.assertNotEqual(res_bad_probe.returncode, 0)
+            self.assertIn("Illegal scratch/source file", "\n".join(json.loads(res_bad_probe.stdout)["gaps"]))
+            bad_probe.unlink()
+
+            # Forbidden evidence/scripts/ -> FAIL
+            (tdir / "evidence" / "scripts").mkdir(parents=True)
+            (tdir / "evidence" / "scripts" / "inspect.py").write_text("print(1)", encoding="utf-8")
+            res_bad_dir = run_tool([sys.executable, audit, str(tdir), "--json"])
+            self.assertNotEqual(res_bad_dir.returncode, 0)
+            self.assertIn("evidence/scripts/", "\n".join(json.loads(res_bad_dir.stdout)["gaps"]))
+            shutil.rmtree(tdir / "evidence" / "scripts")
+
+            # Leaked source copy in evidence/attempts/ -> audit FAILs, pt handover auto-archives & prunes it -> PASS
+            (tdir / "evidence" / "attempts" / "cp_1").mkdir(parents=True)
+            (tdir / "evidence" / "attempts" / "cp_1" / "main-cart.liquid").write_text("<div>old</div>", encoding="utf-8")
+            res_att = run_tool([sys.executable, audit, str(tdir), "--json"])
+            self.assertNotEqual(res_att.returncode, 0)
+            self.assertIn("evidence/attempts/", "\n".join(json.loads(res_att.stdout)["gaps"]))
+
+            res_ho = subprocess.run([sys.executable, pt, "handover", str(tdir)], env=env, text=True, capture_output=True)
+            self.assertEqual(res_ho.returncode, 0, res_ho.stdout + res_ho.stderr)
+            self.assertFalse((tdir / "evidence" / "attempts").exists(), "pt handover should prune workspace evidence/attempts/")
+            self.assertTrue((archive_root / "single-repo" / "HYG-1" / "attempts" / "cp_1" / "main-cart.liquid").exists())
+
+            # pt restore must NOT re-introduce attempts/ back into workspace
+            res_rs = subprocess.run([sys.executable, pt, "restore", "HYG-1", "--repo", str(git_repo), "--force"], env=env, text=True, capture_output=True)
+            self.assertEqual(res_rs.returncode, 0, res_rs.stdout + res_rs.stderr)
+            self.assertFalse((tdir / "attempts").exists())
+            self.assertFalse((tdir / "evidence" / "attempts").exists())
+
+            # 4. PRE-CHECK PASS linking only r0_* baseline shots must NOT false-fail on missing ui_audit_*.json
+            pre_dir = git_repo / "tasks" / "HYG-PRE"
+            (pre_dir / "evidence" / "screenshots").mkdir(parents=True)
+            (pre_dir / "evidence" / ".probes").mkdir(parents=True)
+            (pre_dir / "evidence" / "screenshots" / "r0_baseline_1440.png").write_bytes(b"png")
+            (pre_dir / "evidence" / ".probes" / "blast_radius_receipt.json").write_text('{"verdict":"PASS"}', encoding="utf-8")
+            (pre_dir / "01_requirement.md").write_text("- **Status**: PRE-CHECK PASS (AWAITING DEPLOY)\n", encoding="utf-8")
+            (pre_dir / "03_verification_and_handover.md").write_text(
+                "- **Overall Verdict**: VERDICT: PRE-CHECK PASS — LOCAL VERIFIED; AWAITING PR MERGE & CI/CD DEPLOY\n"
+                "- [x] **Tier 1**: PASS\n"
+                "- [ ] **AC 1**: NOT RUN (Pending Deploy) — baseline [shot](evidence/screenshots/r0_baseline_1440.png)\n",
+                encoding="utf-8",
+            )
+            res_pre = run_tool([sys.executable, audit, str(pre_dir), "--json"])
+            pre_data = json.loads(res_pre.stdout)
+            self.assertEqual(pre_data["readiness"], "GATE_VERIFIED")
+            self.assertEqual(pre_data["total_gaps"], 0)
+            self.assertEqual(run_tool([sys.executable, audit, str(pre_dir)]).returncode, 0)
+
+    def test_portable_config_placeholder_guard_and_worktree_preflight(self):
+        pt = str(SKILL_ROOT / "scripts" / "pt.py")
+        audit = str(SKILL_ROOT / "scripts" / "governance" / "audit_task_health.py")
+        preflight = str(SKILL_ROOT / "scripts" / "git" / "git_preflight.sh")
+
+        with tempfile.TemporaryDirectory(prefix="pt_test_portable_") as tmp:
+            # 1. PT_WORKSPACES_ROOT resolves tasks in arbitrary custom workspace without /var/www/html
+            custom_ws = Path(tmp) / "custom_projects"
+            proj = custom_ws / "alpha-app"
+            tdir = proj / "tasks" / "PORT-7"
+            tdir.mkdir(parents=True)
+            (tdir / "01_requirement.md").write_text("- **Status**: IN PROGRESS\n", encoding="utf-8")
+            env = {**os.environ, "PT_WORKSPACES_ROOT": str(custom_ws), "PT_DISABLE_ARCHIVE": "1"}
+            res_init = subprocess.run(
+                [sys.executable, pt, "init", "PORT-7", "--json"],
+                cwd=tmp, env=env, text=True, capture_output=True,
+            )
+            self.assertEqual(res_init.returncode, 0, res_init.stderr)
+            self.assertEqual(Path(json.loads(res_init.stdout)["task_dir"]).resolve(), tdir.resolve())
+
+            # 2. Scaffolded template_03 defaults to clean NOT STARTED (no multi-verdict placeholder)
+            t03_txt = (tdir / "03_verification_and_handover.md").read_text(encoding="utf-8")
+            self.assertIn("VERDICT: NOT STARTED", t03_txt)
+            # Inject unreplaced placeholder verdict -> audit_task_health MUST flag it
+            (tdir / "03_verification_and_handover.md").write_text(
+                "- **Overall Verdict**: VERDICT: READY / PASS (Y/Y PASS) | VERDICT: BLOCKED\n",
+                encoding="utf-8",
+            )
+            res_ph = run_tool([sys.executable, audit, str(tdir), "--json"])
+            self.assertIn("Unreplaced template placeholder", "\n".join(json.loads(res_ph.stdout)["gaps"]))
+
+            # 3. git_preflight.sh ignores .browser/ and suggests git worktree add on dirty different branch
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@e.com"], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.name", "T"], check=True)
+            (repo / "a.txt").write_text("v1\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+            (repo / ".browser").mkdir()
+            (repo / ".browser" / "state.json").write_text("{}", encoding="utf-8")
+            # Only .browser/ untracked -> clean exit 0 (branch switch needed, not dirty error)
+            r_clean = run_tool(["bash", preflight, "TASK-2", "main"], cwd=str(repo))
+            self.assertEqual(r_clean.returncode, 0, r_clean.stdout + r_clean.stderr)
+            # Dirty tracked file on main while targeting TASK-2 -> exit 2 + git worktree tip
+            (repo / "a.txt").write_text("v2\n", encoding="utf-8")
+            r_dirty = run_tool(["bash", preflight, "TASK-2", "main"], cwd=str(repo))
+            self.assertEqual(r_dirty.returncode, 2)
+            self.assertIn("git worktree add", r_dirty.stderr)
+
+    def test_phase_branch_blast_radius_and_et_only_non_code_health(self):
+        blast = str(SKILL_ROOT / "scripts" / "security" / "audit_blast_radius.py")
+        health = str(SKILL_ROOT / "scripts" / "governance" / "audit_task_health.py")
+
+        with tempfile.TemporaryDirectory(prefix="pt_test_phase_") as tmp:
+            ws = Path(tmp)
+            repo = ws / "theme-repo"
+            repo.mkdir()
+            run_tool(["git", "init", "-b", "master"], cwd=str(repo))
+            run_tool(["git", "config", "user.email", "dev@example.com"], cwd=str(repo))
+            run_tool(["git", "config", "user.name", "Dev"], cwd=str(repo))
+            (repo / "README.md").write_text("old\n", encoding="utf-8")
+            run_tool(["git", "add", "."], cwd=str(repo))
+            run_tool(["git", "commit", "-q", "-m", "master init"], cwd=str(repo))
+
+            # Create long-lived phase branch with many unrelated phase files
+            run_tool(["git", "checkout", "-b", "phase-2"], cwd=str(repo))
+            for i in range(10):
+                (repo / f"phase_file_{i}.js").write_text(f"export const x = {i};\n", encoding="utf-8")
+            run_tool(["git", "add", "."], cwd=str(repo))
+            run_tool(["git", "commit", "-q", "-m", "bootstrap phase-2 theme"], cwd=str(repo))
+
+            # Now work on a single task touching only README.md in working tree
+            (repo / "README.md").write_text("updated\n", encoding="utf-8")
+            tdir = ws / "tasks" / "TASK-PHASE-1"
+            tdir.mkdir(parents=True)
+            (tdir / "02_analysis_and_estimation.md").write_text(
+                "- **Base Branch**: `phase-2`\n\n## 2. Expected File Changes\n- `README.md`\n",
+                encoding="utf-8",
+            )
+            res_br = run_tool([sys.executable, blast, str(tdir), str(repo)])
+            self.assertEqual(res_br.returncode, 0, res_br.stdout + res_br.stderr)
+            self.assertNotIn("phase_file_0.js", res_br.stdout)
+
+            # ET-ONLY task (no 03 file) passes health audit as GATE_VERIFIED
+            t_et = ws / "tasks" / "ET-1"
+            t_et.mkdir(parents=True)
+            (t_et / "01_requirement.md").write_text("- **Status**: IN PROGRESS (ET-ONLY)\n", encoding="utf-8")
+            (t_et / "02_analysis_and_estimation.md").write_text("- **Execution Profile**: INVESTIGATE / ET-ONLY\n", encoding="utf-8")
+            res_et = run_tool([sys.executable, health, str(t_et), "--json"])
+            et_data = json.loads(res_et.stdout)
+            self.assertEqual(et_data["readiness"], "GATE_VERIFIED")
+            self.assertEqual(et_data["total_gaps"], 0)
+
+            # Non-code audit task (Feature Branch: N/A) does NOT require remote_receipt.json
+            t_nc = ws / "tasks" / "AUDIT-1"
+            t_nc.mkdir(parents=True)
+            (t_nc / "01_requirement.md").write_text("- **Status**: COMPLETED\n", encoding="utf-8")
+            (t_nc / "03_verification_and_handover.md").write_text(
+                "- **Overall Verdict**: VERDICT: READY / PASS\n"
+                "- **Feature Branch**: `N/A` (Non-code audit)\n"
+                "- [x] **Tier 2: Live Audit**: PASS — Checked https://example.com\n"
+                "- [x] **AC 1**: PASS\n",
+                encoding="utf-8",
+            )
+            res_nc = run_tool([sys.executable, health, str(t_nc), "--json"])
+            self.assertEqual(res_nc.returncode, 0, res_nc.stdout)
+            self.assertEqual(json.loads(res_nc.stdout)["readiness"], "READY_FOR_HANDOVER")
 
 
 if __name__ == "__main__":

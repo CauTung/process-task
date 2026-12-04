@@ -1,63 +1,197 @@
-# Three-Lens Quality Rubric (Machine-Readable Heuristics)
-version: "2.1"
+# Requirement & Verification Quality Rubric (v3.1)
+# QA Core (mandatory, N/A allowed with reason) + opt-in BA & End-User lenses
+version: "3.1"
 
+# ---------------------------------------------------------------
+# GLOBAL RULES
+# ---------------------------------------------------------------
+global_rules:
+  task_types: [ui, api, script_cli, bot, data_migration, infra, library]
+  # Task must declare its type(s) before verification starts.
+
+  verdict_values: [PASS, FAIL, BLOCKED, NOT_RUN, WAIVED, NEEDS_HUMAN_CHECK, N/A]
+
+  na_rule: >
+    A mandatory criterion may be marked N/A only with a one-line reason tied to
+    the task type (e.g. "QA-02: N/A - task is a CLI script, no UI").
+    N/A without a reason counts as FAIL.
+
+  waiver_and_human_gate_rule: >
+    WAIVED and NEEDS_HUMAN_CHECK never count as DONE by default.
+    WAIVED requires explicit Approver + Rationale + Limits; NEEDS_HUMAN_CHECK
+    requires explicit human confirmation before promotion to PASS.
+
+  evidence_rule:
+    freshness: >
+      Evidence is "fresh" only if produced AFTER the last code change.
+      Each receipt must carry a commit hash (or diff fingerprint) or timestamp.
+    accepted_types:
+      - screenshot
+      - audit_json
+      - api_response
+      - cli_output
+      - test_report
+      - log_excerpt
+    judgment_criteria: >
+      EU-* criteria are judgment-based. Evidence = screenshot/recording plus a
+      structured note (what was seen, what a real user would expect, gap if any).
+
+  severity:
+    blocker: "Data loss, security hole, crash, core flow broken -> task not done"
+    major: "Feature wrong/unusable in a supported scenario -> must fix before release"
+    minor: "Cosmetic or rare edge case -> may ship with a logged follow-up"
+
+  thresholds:
+    large_input:
+      api_data_cli_library: "Define per task BEFORE testing (default: 1,000 and 10,000 records/items)"
+      ui: "Empty (0), single (1), last page of pagination, max page size, and extreme/multi-line text overflow"
+    viewports_px: [375, 1440]            # add 360-430 if layout-sensitive
+    min_tap_target_px: 44
+
+  lens_triggers:
+    business_analyst: >
+      Enable ONLY if task touches pricing, calculations, thresholds, inventory,
+      status/state transitions, roles/permissions (RBAC), or business policy rules.
+    end_user: >
+      Enable ONLY if task creates or meaningfully reshapes a user-facing flow,
+      journey, or interactive experience (skip for minor copy tweaks, small CSS
+      fixes, SEO/schema/meta, config/API, or routine bugfixes with clear specs).
+
+  final_verdict: >
+    Task is DONE only if: no mandatory criterion is FAIL/BLOCKED/NOT_RUN,
+    no blocker/major finding is open, every PASS has fresh evidence, every N/A
+    has a reason, and any WAIVED/NEEDS_HUMAN_CHECK has explicit approval/sign-off.
+
+# ---------------------------------------------------------------
+# LENS 1: QUALITY ASSURANCE (mandatory)
+# ---------------------------------------------------------------
 lenses:
-  business_analyst:
-    role: "Commercial Viability & Requirement Integrity"
+  quality_assurance:
+    role: "Requirement testability, functional, non-functional, regression & evidence"
+    applicability: "mandatory"
     criteria:
-      - id: "BA-01"
-        name: "Commercial Purpose Alignment"
-        prompt: "Does the feature solve the exact business goal described in the ticket, without cutting commercial corners?"
-        mandatory: true
-      - id: "BA-02"
-        name: "Information Hierarchy"
-        prompt: "Does the visual weight match business importance (primary CTA prominent, secondary actions subtle)?"
-        mandatory: true
-      - id: "BA-03"
-        name: "Empty & Boundary States"
-        prompt: "What happens when data is empty (0 products, 0 reviews, no image)? Does it render gracefully?"
-        mandatory: true
-      - id: "BA-04"
-        name: "Scope Discipline"
-        prompt: "Are existing live platform bugs cleanly separated from new ticket scope?"
+      - id: "QA-00"
+        name: "Requirement Testability (gate, runs first)"
+        prompt: >
+          Are acceptance criteria written, unambiguous and testable? Is scope
+          (in/out) fixed? Were ambiguities asked/resolved or assumptions logged
+          explicitly? If not, stop and clarify before testing.
         mandatory: true
 
-  quality_assurance:
-    role: "Adversarial Skepticism & Boundary Exploration"
-    criteria:
       - id: "QA-01"
-        name: "Extreme Viewport Testing"
-        prompt: "Has the layout been tested on both 375px (compact mobile) and 1440px (desktop)?"
+        name: "Functional & Boundary Coverage"
+        prompt: >
+          Verified across empty (0), single (1), large/extreme (per task_type
+          threshold), and invalid/malformed inputs (wrong type, missing fields,
+          oversized, special characters)?
         mandatory: true
+
       - id: "QA-02"
-        name: "Boundary Counts"
-        prompt: "Verified with minimum count (0 or 1 item) and maximum count (multi-line overflow, long titles)?"
+        name: "Technical UI/UX & Multi-Viewport"
+        prompt: >
+          For UI tasks: verified at 375px and 1440px (and 360-430px if
+          layout-sensitive), zero horizontal overflow, tap targets >= 44px,
+          keyboard + visible focus, media intact?
+          Non-UI tasks: N/A with reason.
         mandatory: true
+
       - id: "QA-03"
-        name: "Zero Regression Check"
-        prompt: "Did modifying this feature accidentally alter unrelated components or global styles?"
+        name: "Intermediate States & Zero Regression"
+        prompt: >
+          Verified loading/error/partial states, F5 reload and race safety,
+          idempotency (run twice, double-click, retry), sibling DOM/components
+          intact, clean-slate fallback?
         mandatory: true
+
       - id: "QA-04"
         name: "Machine Evidence Verification"
-        prompt: "Is every PASS backed by fresh machine receipts (screenshots, DOM checks, terminal outputs)?"
+        prompt: >
+          Is every PASS backed by fresh machine receipts (screenshot, audit JSON,
+          API/CLI output) tagged with commit hash or timestamp from after the
+          last code change?
         mandatory: true
 
+      - id: "QA-05"
+        name: "Non-Functional (Security, Performance, Accessibility, Data)"
+        prompt: >
+          Check what applies to the task type, N/A the rest with reason:
+          - Security: input sanitization/XSS/injection, authn/authz, no secrets
+            in code/logs/responses.
+          - Performance: acceptable load time, no layout shift (CLS), usable on
+            slow network, no N+1 or unbounded queries.
+          - Accessibility: contrast, alt text, labels, screen-reader semantics.
+          - Data/encoding: Unicode (incl. diacritics/RTL), timezone,
+            number/date/currency formats.
+        mandatory: true
+
+      - id: "QA-06"
+        name: "Build Health & Regression Suite"
+        prompt: >
+          Do build, lint, typecheck and the existing test suite pass (backed by
+          pt.py check-local)? Do other features sharing the changed code still
+          work? For migrations/data changes: is there a tested rollback or
+          recovery path?
+        mandatory: true
+
+# ---------------------------------------------------------------
+# LENS 2: BUSINESS ANALYST (opt-in)
+# ---------------------------------------------------------------
+  business_analyst:
+    role: "Business rules, state lifecycles & commercial integrity"
+    applicability: "opt_in_per_global_rules.lens_triggers.business_analyst"
+    criteria:
+      - id: "BA-01"
+        name: "Commercial & Domain Rule Accuracy"
+        prompt: >
+          Do calculations, pricing, thresholds, rounding, inventory and status
+          rules match the written business policy? Is the policy source cited?
+        mandatory: false
+
+      - id: "BA-02"
+        name: "Permissions & Exception Policy"
+        prompt: >
+          Are RBAC boundaries, valid/invalid state transitions, and
+          failure/empty policies explicitly enforced and tested (including
+          "forbidden" paths)?
+        mandatory: false
+
+# ---------------------------------------------------------------
+# LENS 3: END USER (opt-in)
+# ---------------------------------------------------------------
   end_user:
-    role: "Aesthetic Harmony & Frictionless Interaction"
+    role: "Real end-user perspective & human expectation"
+    applicability: "opt_in_per_global_rules.lens_triggers.end_user"
     criteria:
       - id: "EU-01"
-        name: "Design DNA Conformance"
-        prompt: "Do typography, font-weight, padding, colors, and border-radii blend seamlessly with existing live components?"
-        mandatory: true
+        name: "Immediate Clarity (Mental Model)"
+        prompt: >
+          Can a real user understand what this is, what happens on interaction,
+          and what to do next within 3-5 seconds?
+        mandatory: false
+
       - id: "EU-02"
-        name: "Media Fidelity"
-        prompt: "Are images, badges, and icons sharp with natural aspect ratios (zero squishing or stretching)?"
-        mandatory: true
+        name: "Effortless Flow & Continuity"
+        prompt: >
+          Can users reach their goal smoothly, without extra friction, jarring
+          context loss, or ambiguous waiting?
+        mandatory: false
+
       - id: "EU-03"
-        name: "Touch & Click Ergonomics"
-        prompt: "Are interactive targets at least 44x44px and positioned safely away from accidental triggers?"
-        mandatory: true
-      - id: "EU-04"
-        name: "Text Wrap & Mobile Polish"
-        prompt: "Are mobile buttons wrapping cleanly without single-letter orphan words or button text overflowing containers across the 360px–430px mobile range?"
-        mandatory: true
+        name: "Trust & Perceived Product Craft"
+        prompt: >
+          Does it feel cohesive, readable, trustworthy and natural in real use
+          (mobile, slow network, empty data, error states)?
+        mandatory: false
+
+# ---------------------------------------------------------------
+# PROCESS-TASK MAPPING (do NOT create a 4th report file)
+# ---------------------------------------------------------------
+process_task_mapping:
+  target_doc: "03_verification_and_handover.md (Section 2 for QA-06/gates; Section 3 for AC/QA/BA/EU matrix)"
+  verdict_map:
+    DONE: "VERDICT: READY / PASS"
+    DONE_WITH_WAIVER: "VERDICT: READY — WITH APPROVED EXCEPTIONS (Approver + Rationale + Limits required)"
+    PENDING_HUMAN: "VERDICT: READY — PENDING HUMAN CHECK"
+    LOCAL_ONLY_GATE: "VERDICT: PRE-CHECK PASS — LOCAL VERIFIED; AWAITING PR MERGE & CI/CD DEPLOY"
+    NOT_DONE_BLOCKED: "VERDICT: BLOCKED | VERDICT: IN PROGRESS / NOT READY"
+  severity_note: "Tag any FAIL row with [blocker], [major], or [minor] in Section 3 Observation."

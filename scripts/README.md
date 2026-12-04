@@ -63,11 +63,16 @@ Automated assertions for backend APIs, microservices, and CDN edge caching.
 ### 6. `governance/` (Task Lifecycle, Docker Health & Handover Auditing)
 Orchestration of canonical task files (`01`, `02`, `03`), project discovery, Docker stack health, and quality gates.
 - [`audit_docker_health.py`](governance/audit_docker_health.py): Read-only Docker container inspector catching `OOMKilled`, `unhealthy`, restart loops, non-zero exits, and crash signatures in recent container logs.
+- [`audit_shopify_fleet.py`](governance/audit_shopify_fleet.py): Multi-project Shopify theme governance & toolchain auditor (`--root` defaults to `PT_WORKSPACES_ROOT`, `config/local.json`, or `cwd`).
 - [`detect_toolchain.py`](governance/detect_toolchain.py): Instantly detects framework (Shopify, BigCommerce, Next.js, Nuxt, Laravel, etc.), package manager, recommended build/lint/test commands, and deploy archetypes in $<15\text{ms}$.
 - [`audit_task_health.py`](governance/audit_task_health.py): Evaluates task completion, canonical file hygiene, evidence veracity, and status synchronization.
 - [`lint_handover.py`](governance/lint_handover.py): Validates QA/Client handover comments against skill conventions (zero emoji, non-technical steps, specific test links, action required blocks).
 - [`scaffold_task.sh`](governance/scaffold_task.sh): Bootstraps task directory tree and canonical templates (`01_requirement.md`, `02_analysis_and_estimation.md`, `03_verification_and_handover.md`).
 - [`triage_feedback.py`](governance/triage_feedback.py): Ingests stakeholder feedback items and generates structured Delta Plans conforming to `schemas/feedback_ledger.schema.json`.
+
+### 9. Schemas, Config & Presets
+- **Schemas**: `schemas/api_receipt.schema.json`, `schemas/audit_receipt.schema.json`, `schemas/blast_radius_receipt.schema.json`, `schemas/feedback_ledger.schema.json`, `schemas/visual_diff_receipt.schema.json`.
+- **Config & Presets**: `config/default_thresholds.json`, `config/security_rules.json`, `config/task_lifecycle.yaml`, `config/local.example.json` (copy to gitignored `config/local.json` for optional machine-local `workspaces_roots` / `archive_dir`), `presets/responsive_viewports.json`.
 
 ### 7. `git/` (Git Preflight & Diff Integrity)
 Ensures repository safety and reproducible verification state.

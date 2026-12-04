@@ -79,7 +79,9 @@ fi
 # 2. Node.js project
 if [ -f "package.json" ]; then
     echo "Detected Node.js project ($PKG_MANAGER)"
-    
+    if [ -z "$DOCKER_SVC" ] && [ ! -d "node_modules" ]; then
+        echo "[SKIP] node_modules/ not installed locally — skipping npm/npx scripts (never run bare npx without --no-install)."
+    else
     # Check scripts in package.json
     HAS_LINT=$(node -e "const p = require('./package.json'); console.log(Boolean(p.scripts && (p.scripts['lint'] || p.scripts['lint:js'] || p.scripts['lint:es'])))")
     HAS_BUILD=$(node -e "const p = require('./package.json'); console.log(Boolean(p.scripts && (p.scripts['build'] || p.scripts['build:dev'] || p.scripts['compile'])))")
@@ -151,6 +153,7 @@ if [ -f "package.json" ]; then
             echo "FAILED"
         fi
         TEST_TIME="$(( $(date +%s) - T_START ))s"
+    fi
     fi
 fi
 

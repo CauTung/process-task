@@ -265,8 +265,17 @@ async function evaluateDomAudit(send, opts, thresholds) {
       }
 
       const allImages = Array.from(scopeRoot.querySelectorAll('img'));
+      const trackingPixelRe = /(?:bat\.bing\.net|facebook\.com\/tr|doubleclick\.net|googleadservices\.com|ct\.pinterest\.com|analytics\.tiktok\.com|px\.ads\.linkedin\.com)/i;
       const brokenImages = allImages
-        .filter(img => img.src && !img.src.startsWith('data:') && img.complete && img.naturalWidth === 0)
+        .filter(img => {
+          if (!img.src || img.src.startsWith('data:') || !img.complete || img.naturalWidth !== 0) return false;
+          if (trackingPixelRe.test(img.src)) return false;
+          const st = window.getComputedStyle(img);
+          const r = img.getBoundingClientRect();
+          // Ignore 1x1 or hidden invisible tracking beacons
+          if (st.display === 'none' || st.visibility === 'hidden' || (r.width <= 1 && r.height <= 1 && (img.width <= 1 || img.height <= 1))) return false;
+          return true;
+        })
         .map(img => ({
           selector: 'img' + (img.className ? '.' + String(img.className).trim().split(/\\s+/).slice(0, 2).join('.') : ''),
           src: img.src.substring(0, 120)
@@ -778,10 +787,11 @@ async function main() {
         if (entryUrl.endsWith('/favicon.ico')) return;
         const formatted = entryUrl ? `${entry.text} (${entryUrl.substring(0, 120)})` : entry.text;
         const textUrls = String(entry.text || '').match(/https?:\/\/[^\s'"`)]+/g) || [];
+        const isCorsOrPolicy = /CORS policy|Permissions policy|Content Security Policy|blocked by/i.test(entry.text || '');
         const isThirdParty =
           (entryUrl && classifyErrorSource(entryUrl, opts.url) === 'third-party') ||
-          (entry.source === 'security' && textUrls.some((u) => classifyErrorSource(u, opts.url) === 'third-party'));
-        if ((entry.source === 'network' || entry.source === 'security') && isThirdParty) {
+          ((entry.source === 'security' || isCorsOrPolicy) && textUrls.some((u) => classifyErrorSource(u, opts.url) === 'third-party'));
+        if (['network', 'security', 'violation', 'javascript'].includes(entry.source) && isThirdParty) {
           activeThirdPartyWarnings.push(formatted);
         } else {
           activeConsoleErrors.push(formatted);

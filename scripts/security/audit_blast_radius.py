@@ -3,7 +3,7 @@
 # audit_blast_radius.py - Blast Radius & Secret Leak Security Audit
 # Part of process-task skill (Antigravity Customization)
 # Usage: ./scripts/security/audit_blast_radius.py [TASK_DIR] [REPO_DIR] [--output OUTPUT_JSON]
-# Example: ./scripts/security/audit_blast_radius.py tasks/PROJ-1234 . --output evidence/probes/blast_receipt.json
+# Example: ./scripts/security/audit_blast_radius.py tasks/PROJ-1234 . --output evidence/.probes/blast_receipt.json
 # ==============================================================================
 
 import argparse
@@ -88,6 +88,22 @@ def extract_declared_files(task_dir):
         print(f"[Warning] Failed parsing 02 plan: {e}", file=sys.stderr)
 
     return sorted(list(declared))
+
+
+def extract_base_branch_from_02(task_dir):
+    plan_path = os.path.join(task_dir, "02_analysis_and_estimation.md")
+    if not os.path.exists(plan_path):
+        return None
+    try:
+        text = open(plan_path, "r", encoding="utf-8", errors="ignore").read()
+        m = re.search(r"^\s*-\s*\*\*Base Branch\*\*\s*:\s*`?([A-Za-z0-9._/\-]+)`?", text, re.MULTILINE | re.IGNORECASE)
+        if m:
+            raw = m.group(1).strip()
+            if raw.lower() not in ("n/a", "none", "tbd"):
+                return raw.replace("origin/", "", 1)
+    except Exception:
+        pass
+    return None
 
 
 def detect_base_branch(repo_dir):
@@ -181,8 +197,16 @@ def get_git_status(repo_dir, base_branch=None, task_id=None):
                     return sorted(list(modified))
             except Exception:
                 pass
+        # On a shared/long-lived Phase or Epic branch (e.g. JK-phase2) with working-tree edits,
+        # do NOT diff against origin/master (which would pull in hundreds of historical phase files).
+        if modified or current_branch == resolved_base:
+            return sorted(list(modified))
 
-    for ref_spec in [f"origin/{resolved_base}...HEAD", f"{resolved_base}...HEAD", "HEAD~1...HEAD"]:
+    ref_specs = [f"origin/{resolved_base}...HEAD", f"{resolved_base}...HEAD"]
+    # Only fall back to HEAD~1...HEAD when BOTH working tree and branch commits are empty
+    if not modified:
+        ref_specs.append("HEAD~1...HEAD")
+    for ref_spec in ref_specs:
         try:
             diff_res = subprocess.run(
                 ["git", "-C", repo_dir, "diff", ref_spec, "--name-only"],
@@ -193,8 +217,7 @@ def get_git_status(repo_dir, base_branch=None, task_id=None):
                     path = line.strip()
                     if path and not is_ignored_harness_path(path):
                         modified.add(path)
-                if modified:
-                    break
+                break
         except Exception:
             pass
 
@@ -337,8 +360,9 @@ def main():
     rules = load_rules(repo_dir)
     task_id = os.path.basename(task_dir) if task_dir != repo_dir else None
     declared_files = extract_declared_files(task_dir)
-    modified_files = get_git_status(repo_dir, base_branch=args.base_branch, task_id=task_id)
-    diff_text = get_git_diff(repo_dir, base_branch=args.base_branch)
+    effective_base = args.base_branch or extract_base_branch_from_02(task_dir)
+    modified_files = get_git_status(repo_dir, base_branch=effective_base, task_id=task_id)
+    diff_text = get_git_diff(repo_dir, base_branch=effective_base)
 
     secret_violations = scan_secrets(diff_text, rules)
     repo_slug = os.path.basename(os.path.abspath(repo_dir))

@@ -56,7 +56,7 @@ Every `PASS` in `03_verification_and_handover.md` Section 3 requires fresh, raw 
   - **Tooling Hierarchy**:
     1. *Default*: `repo-browser-session` (repo-isolated Chrome via `.browser/bin/chrome.sh` + Playwright CDP script; dedicated profile/port per repo, zero popup, zero focus stealing, clean screenshots and console errors).
     2. *Alternative / Quick Single-Page Observation*: `chrome-devtools-mcp` directly in session (`navigate_page`, `resize_page`, `take_screenshot`, `evaluate_script`, `list_console_messages`) or `/browser`.
-    3. *Script Exceptions (Playwright/Puppeteer in `tasks/<TASK_DIR>/evidence/probes/`)*: Authorized for (a) 10+ page multi-viewport sweeps, (b) telemetry/network interception (`dataLayer.push`, GraphQL), (c) 20+ field form entry, (d) complex session/cookie pre-seeding, or (e) synchronized visual diffing.
+    3. *Script Exceptions (Reusable `ux_flow_*.js` in `tasks/<TASK_DIR>/evidence/.probes/`)*: Authorized for (a) 10+ page multi-viewport sweeps, (b) telemetry/network interception (`dataLayer.push`, GraphQL), (c) 20+ field form entry, (d) complex session/cookie pre-seeding, or (e) synchronized visual diffing. One-off investigation/scratch scripts MUST live in `brain/<conversation-id>/scratch/`, never inside `tasks/`.
   - **Aesthetic & Proportional Verification Gate (Beyond Boolean Assertion)**:
     - Boolean assertion (`count === 4`, `topA < topB`, `element.exists = true`) proves only structural syntax, NOT visual acceptance. Every UI acceptance requires:
       a. *Aspect Ratio & Media Fidelity*: Zero distorted, stretched, or compressed media (`object-fit: cover/contain` with strict preservation of expected aspect ratios).

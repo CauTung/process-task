@@ -23,7 +23,7 @@
 - **Red Probe (Empirical Reproduction Proof)**:
   - Repro URL / Scenario: `<Exact URL / SKU>`
   - Observed Failure: `<Verbatim error, layout shift, or unexpected behavior>`
-  - Machine Proof: `tasks/<TASK_DIR>/evidence/probes/repro_round_<N>.png` or raw CLI trace
+  - Machine Proof: `tasks/<TASK_DIR>/evidence/screenshots/repro_round_<N>.png` or `evidence/.probes/` receipt / raw CLI trace
 
 ---
 

@@ -46,8 +46,7 @@ echo "Scaffolding task workspace at: $TASK_DIR (Epic: $IS_EPIC)"
 
 # 1. Evidence and Input Directories
 mkdir -p "$TASK_DIR/evidence/screenshots"
-mkdir -p "$TASK_DIR/evidence/probes"
-mkdir -p "$TASK_DIR/evidence/attempts"
+mkdir -p "$TASK_DIR/evidence/.probes"
 mkdir -p "$TASK_DIR/evidence/changelog"
 mkdir -p "$TASK_DIR/evidence/sync"
 mkdir -p "$TASK_DIR/evidence/user_inputs"

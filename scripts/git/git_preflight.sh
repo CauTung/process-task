@@ -25,14 +25,18 @@ CURRENT_BRANCH=$(git branch --show-current || echo "")
 echo "Current branch: $CURRENT_BRANCH"
 echo "Expected branch: $EXPECTED_BRANCH"
 
-# Check working tree cleanliness outside tasks/
-CHANGED_FILES=$(git status --porcelain | grep -v " tasks/" || true)
+# Check working tree cleanliness outside tasks/ and .browser/
+CHANGED_FILES=$(git status --porcelain | grep -vE " (tasks/|\.browser/)" || true)
 if [ -n "$CHANGED_FILES" ]; then
     echo "WARNING: Uncommitted changes detected outside tasks/:" >&2
     echo "$CHANGED_FILES" >&2
     if [ "$CURRENT_BRANCH" != "$EXPECTED_BRANCH" ]; then
-        echo "ERROR: Working tree is dirty and not on expected branch ($EXPECTED_BRANCH). Aborting to prevent contamination." >&2
+        echo "ERROR: Working tree is dirty and not on expected branch ($EXPECTED_BRANCH). Aborting to prevent cross-task contamination." >&2
+        echo "TIP (Parallel Tabs): Isolate this task in its own git worktree instead of sharing this working tree:" >&2
+        echo "  git worktree add \"../wt-${EXPECTED_BRANCH}\" -b \"${EXPECTED_BRANCH}\" \"origin/${BASE_BRANCH}\"" >&2
         exit 2
+    else
+        echo "TIP: If another parallel tab is editing this repo, isolate with: git worktree add \"../wt-${EXPECTED_BRANCH}\" -b \"${EXPECTED_BRANCH}\" \"origin/${BASE_BRANCH}\"" >&2
     fi
 fi
 

@@ -25,7 +25,47 @@ from urllib.parse import parse_qs, urlparse
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 SKILL_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, ".."))
-ARCHIVE_ROOT = os.path.expanduser(os.environ.get("PT_ARCHIVE_DIR") or "~/.gemini/task-archive")
+
+
+def load_local_config():
+    """Load optional machine-local overrides (gitignored config/local.json or ~/.config/process-task/local.json)."""
+    for cand in (
+        os.path.join(SKILL_ROOT, "config", "local.json"),
+        os.path.expanduser("~/.config/process-task/local.json"),
+    ):
+        if os.path.isfile(cand):
+            try:
+                data = json.loads(open(cand, encoding="utf-8").read())
+                if isinstance(data, dict):
+                    return data
+            except Exception:
+                pass
+    return {}
+
+
+_LOCAL_CFG = load_local_config()
+ARCHIVE_ROOT = os.path.expanduser(
+    os.environ.get("PT_ARCHIVE_DIR") or _LOCAL_CFG.get("archive_dir") or "~/.gemini/task-archive"
+)
+
+
+def get_workspaces_roots():
+    """Return optional workspace root directories for cross-repo task resolution (env -> local.json -> parent of cwd)."""
+    roots = []
+    env_roots = os.environ.get("PT_WORKSPACES_ROOT", "").strip()
+    if env_roots:
+        for p in env_roots.split(os.pathsep):
+            p = os.path.expanduser(p.strip())
+            if p and os.path.isdir(p) and p not in roots:
+                roots.append(p)
+    for p in (_LOCAL_CFG.get("workspaces_roots") or []):
+        p = os.path.expanduser(str(p).strip())
+        if p and os.path.isdir(p) and p not in roots:
+            roots.append(p)
+    parent = os.path.dirname(os.getcwd())
+    if parent and os.path.isdir(parent) and parent not in roots:
+        roots.append(parent)
+    return roots
 
 
 def script_path(*parts):
@@ -66,9 +106,9 @@ def resolve_task_dir(target, repo_hint=None, allow_create=False):
             except Exception:
                 pass
 
-    # Fallback global scan across /var/www/html/*/tasks/<TASK_ID>
-    if os.path.isdir("/var/www/html"):
-        for m in sorted(glob.glob(f"/var/www/html/*/tasks/{raw}")):
+    # Fallback scan across configured workspaces roots (PT_WORKSPACES_ROOT / config/local.json / parent of cwd)
+    for ws_root in get_workspaces_roots():
+        for m in sorted(glob.glob(os.path.join(ws_root, "*", "tasks", raw))):
             if os.path.isdir(m):
                 return os.path.abspath(m)
 
@@ -202,6 +242,76 @@ def mirror_task_to_archive(task_dir, repo_dir):
         return None
 
 
+def get_probes_dir(task_dir):
+    return os.path.join(task_dir, "evidence", ".probes")
+
+
+def get_attempts_dir(repo_dir, task_dir):
+    return os.path.join(get_archive_dir(repo_dir, task_dir), "attempts")
+
+
+def ensure_workspace_search_hygiene(repo_dir):
+    """Ignore noisy task evidence & raw ticket dumps in rg without dirtying git status."""
+    if not repo_dir or not os.path.isdir(repo_dir):
+        return None
+    patterns = ("tasks/*/evidence/", "tasks/*/raw_data*.json")
+    header = "# process-task search hygiene (auto-managed; keeps 01/02/03 searchable)"
+    git_marker = os.path.join(repo_dir, ".git")
+    target = None
+    if os.path.exists(git_marker):
+        res = run_cmd(["git", "-C", repo_dir, "rev-parse", "--git-path", "info/exclude"])
+        if res.returncode == 0 and res.stdout.strip():
+            raw = res.stdout.strip()
+            target = raw if os.path.isabs(raw) else os.path.join(repo_dir, raw)
+        elif os.path.isdir(git_marker):
+            target = os.path.join(git_marker, "info", "exclude")
+    else:
+        target = os.path.join(repo_dir, ".ignore")
+    if not target:
+        return None
+    try:
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        existing = open(target, "r", encoding="utf-8", errors="ignore").read() if os.path.exists(target) else ""
+        lines = {l.strip() for l in existing.splitlines()}
+        missing = [p for p in patterns if p not in lines]
+        if missing:
+            prefix = "" if (not existing or existing.endswith("\n")) else "\n"
+            block = prefix + ("" if header in lines else header + "\n") + "\n".join(missing) + "\n"
+            with open(target, "a", encoding="utf-8") as f:
+                f.write(block)
+        return target
+    except Exception:
+        return None
+
+
+def prune_workspace_attempts(task_dir, repo_dir):
+    """Archive and remove any workspace evidence/attempts/ source-file copies."""
+    ws_attempts = os.path.join(task_dir, "evidence", "attempts")
+    if not os.path.isdir(ws_attempts):
+        return 0
+    archived = 0
+    dst_root = None if os.environ.get("PT_DISABLE_ARCHIVE") == "1" else get_attempts_dir(repo_dir, task_dir)
+    for root, _, files in os.walk(ws_attempts):
+        rel_root = os.path.relpath(root, ws_attempts)
+        for fn in files:
+            if fn == ".DS_Store":
+                continue
+            src_f = os.path.join(root, fn)
+            archived += 1
+            if dst_root:
+                try:
+                    dst_dir = dst_root if rel_root == "." else os.path.join(dst_root, rel_root)
+                    os.makedirs(dst_dir, exist_ok=True)
+                    shutil.copy2(src_f, os.path.join(dst_dir, fn))
+                except Exception:
+                    pass
+    try:
+        shutil.rmtree(ws_attempts)
+    except Exception:
+        pass
+    return archived
+
+
 def scan_workspace_repos_drift(workspace_root):
     """Read-only multi-repo drift scan: branch, dirty count, and unmerged staging/dev commits vs main/master."""
     if not workspace_root or not os.path.isdir(workspace_root):
@@ -265,6 +375,7 @@ def cmd_init(args):
     if args.et_only:
         scaffold_cmd.append("--et-only")
     sc_res = run_cmd(scaffold_cmd)
+    hygiene_file = ensure_workspace_search_hygiene(repo_dir)
 
     tc_res = run_cmd([sys.executable, script_path("governance", "detect_toolchain.py"), repo_dir, "--json"])
     toolchain = {}
@@ -302,6 +413,8 @@ def cmd_init(args):
         "has_agents_md": has_agents,
         "has_constraints_md": has_constraints,
         "has_repo_browser_session": has_browser,
+        "search_hygiene_file": hygiene_file,
+        "attempts_dir": get_attempts_dir(repo_dir, task_dir),
         "toolchain": toolchain,
     }
 
@@ -348,7 +461,7 @@ def cmd_check_local(args):
         print(f"Error: Task directory not found: {task_dir}", file=sys.stderr)
         return 1
 
-    os.makedirs(os.path.join(task_dir, "evidence", "probes"), exist_ok=True)
+    os.makedirs(get_probes_dir(task_dir), exist_ok=True)
     all_ok = True
     multi = len(repo_dirs) > 1
 
@@ -363,7 +476,7 @@ def cmd_check_local(args):
     for idx, repo_dir in enumerate(repo_dirs):
         repo_name = os.path.basename(repo_dir)
         blast_name = f"blast_radius_receipt_{repo_name}.json" if multi else "blast_radius_receipt.json"
-        blast_out = os.path.join(task_dir, "evidence", "probes", blast_name)
+        blast_out = os.path.join(get_probes_dir(task_dir), blast_name)
 
         t1_cmd = ["bash", script_path("runners", "verify_tier1.sh"), repo_dir]
         if getattr(args, "docker_service", None):
@@ -396,12 +509,21 @@ def resolve_task_or_repo_file(raw_path, task_dir, repo_dir):
         return None
     if os.path.isabs(raw_path) and os.path.exists(raw_path):
         return raw_path
-    for candidate in (
+    swapped = None
+    if "evidence/probes/" in raw_path:
+        swapped = raw_path.replace("evidence/probes/", "evidence/.probes/", 1)
+    elif "evidence/.probes/" in raw_path:
+        swapped = raw_path.replace("evidence/.probes/", "evidence/probes/", 1)
+    candidates = [
         raw_path,
         os.path.join(task_dir, raw_path),
+        os.path.join(task_dir, "evidence", ".probes", raw_path),
         os.path.join(task_dir, "evidence", "probes", raw_path),
-        os.path.join(repo_dir, raw_path),
-    ):
+    ]
+    if swapped:
+        candidates.extend([swapped, os.path.join(task_dir, swapped)])
+    candidates.append(os.path.join(repo_dir, raw_path))
+    for candidate in candidates:
         if os.path.exists(candidate):
             return os.path.abspath(candidate)
     return os.path.abspath(os.path.join(task_dir, raw_path)) if not os.path.isabs(raw_path) else raw_path
@@ -414,7 +536,7 @@ def cmd_check_ui(args):
         print(f"Error: Task directory not found: {task_dir}", file=sys.stderr)
         return 1
 
-    probes_dir = os.path.join(task_dir, "evidence", "probes")
+    probes_dir = get_probes_dir(task_dir)
     shots_dir = os.path.join(task_dir, "evidence", "screenshots")
     os.makedirs(probes_dir, exist_ok=True)
     os.makedirs(shots_dir, exist_ok=True)
@@ -592,6 +714,11 @@ def cmd_handover(args):
         print(f"Error: Task directory not found: {task_dir}", file=sys.stderr)
         return 1
 
+    repo_dir = infer_repo_dir(task_dir, args.repo)
+    pruned = prune_workspace_attempts(task_dir, repo_dir)
+    if pruned:
+        print(f"[Hygiene] Archived & removed {pruned} legacy checkpoint file(s) from workspace evidence/attempts/")
+
     health = run_cmd([sys.executable, script_path("governance", "audit_task_health.py"), task_dir])
     print(health.stdout.strip())
     if health.stderr.strip():
@@ -642,6 +769,10 @@ def cmd_restore(args):
     skipped = 0
     for root, dirs, files in os.walk(archive_dir):
         rel_root = os.path.relpath(root, archive_dir)
+        if rel_root == ".":
+            dirs[:] = [d for d in dirs if d != "attempts"]
+        elif rel_root == "evidence":
+            dirs[:] = [d for d in dirs if d != "attempts"]
         dst_dir = task_dir if rel_root == "." else os.path.join(task_dir, rel_root)
         os.makedirs(dst_dir, exist_ok=True)
         for fname in files:
@@ -668,7 +799,7 @@ def cmd_check_perf(args):
     if not os.path.isdir(task_dir):
         print(f"Error: Task directory not found: {task_dir}", file=sys.stderr)
         return 1
-    probes_dir = os.path.join(task_dir, "evidence", "probes")
+    probes_dir = get_probes_dir(task_dir)
     os.makedirs(probes_dir, exist_ok=True)
     out_path = os.path.join(probes_dir, f"perf_receipt_{args.label}.json")
     cmd = [sys.executable, script_path("perf", "audit_performance.py"), "--repo", repo_dir, "--output", out_path]
@@ -737,7 +868,7 @@ def cmd_check_api(args):
     if not os.path.isdir(task_dir):
         print(f"Error: Task directory not found: {task_dir}", file=sys.stderr)
         return 1
-    probes_dir = os.path.join(task_dir, "evidence", "probes")
+    probes_dir = get_probes_dir(task_dir)
     os.makedirs(probes_dir, exist_ok=True)
 
     # Optional GTM Live vs Staging Parity Diff mode
@@ -825,7 +956,7 @@ def cmd_check_db(args):
     if not os.path.isdir(task_dir):
         print(f"Error: Task directory not found: {task_dir}", file=sys.stderr)
         return 1
-    probes_dir = os.path.join(task_dir, "evidence", "probes")
+    probes_dir = get_probes_dir(task_dir)
     os.makedirs(probes_dir, exist_ok=True)
     out_path = os.path.join(probes_dir, f"db_receipt_{args.label}.json")
     cmd = [sys.executable, script_path("data", "audit_db_safety.py"), "--repo", repo_dir, "--output", out_path]
@@ -893,7 +1024,7 @@ def main():
     p_ui.add_argument("--action", action="append", help="Inline UI action on both contexts: click:<sel>, hover:<sel>, press:<Key>, scroll-y:<px>, type:<sel>=<val>, wait:<ms>, scroll:<sel>")
     p_ui.add_argument("--mobile-action", action="append", help="Inline UI action executed only in Mobile 375px fresh context")
     p_ui.add_argument("--desktop-action", action="append", help="Inline UI action executed only in Desktop 1440px fresh context")
-    p_ui.add_argument("--flow", help="Path to reusable async JS flow module (e.g. evidence/probes/ux_flow.js) executed inside each fresh CDP context")
+    p_ui.add_argument("--flow", help="Path to reusable async JS flow module (e.g. evidence/.probes/ux_flow.js) executed inside each fresh CDP context")
     p_ui.add_argument("--action-viewport", type=int, help="Viewport width for --single-load actions (default: 1440)")
     p_ui.add_argument("--assert-no-reload", action="store_true", help="Assert page does not trigger an unintended hard reload during actions/flow")
     p_ui.add_argument("--assert-scroll-preserved", action="store_true", help="Assert window.scrollY stays within +/-20px after open/close modal actions")

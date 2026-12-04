@@ -9,18 +9,18 @@ This reference defines the specialized review checklists, subagent contracts, an
 | Profile | Characteristics | Model / Effort | Verification Floor | Review Gates Required |
 | :--- | :--- | :--- | :--- | :--- |
 | **`FAST`** | Bounded copy/text edits, minor CSS/styling tweak, documentation, links, zero behavior or contract change. | Efficient / Low | Basic (<= 1 screen docs) | No Subagent Review (`N/A`) |
-| **`BUILD`** | Standard feature, straightforward UI component, bug fix with known root cause and interfaces. | General / Medium | Standard (focused blast radius for component/module, scoped cross-task check in immediate feature area) | Dev Self-Review Only (`N/A`) |
-| **`DEEP`** | Multi-module logic, unfamiliar cross-module behavior, architectural refactor, performance bottleneck, or unexplained failure. | Strong / High | Full (cross-task collision scan, caller audit) | **Gate 1 (Structured Machine Self-Audit; Subagent on-demand)** + **Gate 2 (Structured Machine Self-Audit; Subagent on-demand)** + **Systematic Debugging** |
-| **`CRITICAL`** | Payment, Checkout, Cart calculation, Auth, Destructive DB Migration, sensitive data, or modifying Core/Shared files (root layouts, shared middleware, global configs). | Strong / High or XHigh | Strict (full blast radius and regression audit) | **Gate 1 (Mandatory Subagent Plan Review)** + **Gate 2 (Mandatory Subagent Code Review)** |
+| **`BUILD`** | Standard feature, straightforward UI component, bug fix with known root cause/interfaces, or bounded theme/UI config & guarded layout wrapper edits. | General / Medium | Standard (focused blast radius, `batch_search` cross-task check) | Gate 1: `N/A` \| **Gate 2: Lightweight Adversarial Self-Audit** (full-file re-read + wrapper-default check + >=2 negative probes) |
+| **`DEEP`** | Multi-module logic, async race conditions, unfamiliar cross-module behavior, architectural refactor, performance bottleneck, or unexplained failure. | Strong / High | Full (`batch_search` collision scan, caller audit) | **Gate 1 (Structured Machine Self-Audit; Subagent on-demand)** + **Gate 2 (Structured Machine Self-Audit; Subagent on-demand)** + **Systematic Debugging** |
+| **`CRITICAL`** | Payment, Checkout, Cart pricing/discount calculation, Auth/RBAC, Order/Inventory mutations, Destructive DB Migration, sensitive data/secrets, or altering public API/security contracts. | Strong / High or XHigh | Strict (full blast radius and regression audit) | **Gate 1 (Mandatory Subagent Plan Review)** + **Gate 2 (Mandatory Subagent Code Review)** |
 | **`EPIC`** | Multi-repo, multi-domain, new DB tables + 3rd-party integration, ≥ 3 new screens, or ET > 40h. Satisfies ≥ 2/5 triggers. | Strong / XHigh | **Decomposition-first**: Mini Architecture Probe → Sub-task breakdown (each ≤ 24h, single-repo scope) → Each sub-task inherits own profile (`BUILD`/`DEEP`/`CRITICAL`) and runs its own Gate 1/Gate 2 per that profile. Parent `03` aggregates all sub-task verdicts via AND logic. | **Decomposition Gate (User Approval)** before sub-task scaffold. Per-sub-task gates per inherited profile. |
 
 ### Mid-Flight Profile Escalation Rule (CRITICAL GUARD)
 If at any point during investigation, coding, or testing, a task triaged as `FAST`, `BUILD`, or `DEEP` expands into:
-1. **Triggers**: (a) Modifying Core/Shared files (root layouts, shared middleware, global configs, base DB models), (b) Altering public API contracts, shared schemas, or cross-module interfaces, or (c) Touching checkout, payment, authentication, or sensitive data mutations.
+1. **Triggers**: (a) Touching checkout, cart pricing/discount, payment, auth/RBAC, order/inventory mutations, DB migrations, or sensitive data, (b) Altering public API contracts, shared schemas, or cross-module interfaces (`CRITICAL`), or (c) Shared layout/config edits introducing cross-page side-effects (`DEEP`).
 2. **Mandatory Action**:
    - **IMMEDIATELY PAUSE CODING**: Preserve existing working diff as-is (do NOT revert work in progress; write zero additional code).
-   - Escalate profile to `CRITICAL` (or `DEEP`).
-   - Expand File `02` to full depth (cross-task collision scan and blast radius audit, referencing current diff).
+   - Escalate profile to `CRITICAL` (for trigger a/b) or `DEEP` (for trigger c).
+   - Expand File `02` concisely (`batch_search` collision scan + blast radius audit, referencing current diff).
    - Execute **Gate 1 Plan Review** (`CRITICAL`: Subagent; `DEEP`: Machine Self-Audit).
    - Present current diff, escalated scope, blast radius, and revised ET to the user for **explicit re-approval** before resuming code modifications.
 
@@ -54,9 +54,10 @@ Before locking an implementation plan on complex, multi-repo, or stateful domain
    - **Tier 2 (Real-Process Runtime Smoke)**: Boot the actual server/container/entrypoint and verify real HTTP/DB/auth behavior.
    - **Tier 3 (Design-Oracle Parity & Boundary Breakpoints)**: When an approved design prototype/Storybook/Figma exists, verify computed CSS tokens (`--oracle-url`) and adjacent media-query boundary widths (`--breakpoints 640,641,900,901,1100,1101`) — passing "no overflow" on 390/1440px alone does NOT certify visual parity.
 
-### Output & Status Cycle
+### Output, Context Economy & No-Loop Re-Review Rule
 - Status cycle: `NOT RUN` → `IN PROGRESS` → `NEEDS FIX` → `PASS (Audited by Subagent — CRITICAL)` | `PASS (Self-Audited with Machine Trace — DEEP)` (or `BLOCKED — No Subagent Support`).
 - Every critique MUST cite **exact file path, line number, and failure scenario**.
+- **No-Loop Re-Review**: Read targeted line ranges (`<=150` lines) and use `batch_search` for sibling collisions. When Gate 1 returns `NEEDS FIX`, update `01`/`02` in one clean pass (`fast_apply_edits` or `write_file`) addressing every valid finding; do **not** re-invoke the Gate 1 subagent for wording/detail adjustments — re-invoke only if the core architecture changed or a Critical security/data-loss flaw required a full redesign.
 - For `CRITICAL` when subagents are unavailable: Record `BLOCKED — No Subagent Support` alongside the machine self-audit trace and pause for explicit user override approval.
 
 ---
@@ -64,6 +65,11 @@ Before locking an implementation plan on complex, multi-repo, or stateful domain
 ## 3. Gate 2: Code Review (Post-Implementation)
 
 Triggered once code implementation is complete on `<TASK_ID>`:
+- **`BUILD` tasks**: Executed via **Lightweight Adversarial Self-Audit** directly by the Main Agent (zero subagent cost, mandatory before finalizing `03`):
+  1. Re-read the full modified and newly created files (`read_file` + `git status --porcelain`, never rely on `git diff` alone).
+  2. Verify actual runtime behavior/defaults of any framework or library wrappers invoked (caching visibility, middleware, escaping, retries, timeouts, serialization — never assume passed options aren't overridden).
+  3. Execute at least **2–3 adversarial/negative probes** matching the task surface (e.g., type-confused inputs, malformed/boundary encodings, auth/cache leaks, cross-layer normalization mismatches, or sibling UI regressions) with fresh receipts.
+  4. Record as `PASS (Lightweight Self-Audit — BUILD)` in `03` Section 2.
 - **`DEEP` tasks**: Executed via **Structured Machine Self-Audit** directly by the Main Agent to maximize speed and conserve token budget.
 - **`CRITICAL` tasks (or on explicit user request)**: Mandatory independent Subagent review under **Strict No-Priming**.
 
@@ -81,6 +87,7 @@ Triggered once code implementation is complete on `<TASK_ID>`:
   - `git status --porcelain` + `view_file` for all untracked files.
   - `git diff origin/<base_branch>` (or `git diff origin/<base_branch>...HEAD` + `git diff HEAD` if commits exist).
   - Machine outputs from `verification-loop`.
+  - **Non-Interactive Tool Guard**: NEVER run bare `npx <pkg>` inside subagents or automated checks when `node_modules` may be absent (interactive `Ok to proceed?` prompts hang forever). Always use `npx --no-install <pkg>` or check `[ -x node_modules/.bin/<pkg> ]` first.
   - *Never pass the author's trial-and-error notes or self-justifications.*
 
 ### 6-Point Deep Code Audit Mandate
@@ -120,7 +127,7 @@ Triggered once code implementation is complete on `<TASK_ID>`:
    - **Logic / API / State**: `2`
    - **CSS / Visual / Responsive**: `3`
 3. **File Checkpoints (`cp_<N>`) & Selective Rollback**:
-   - Before Attempt `N`, copy target files to `tasks/<TASK_DIR>/evidence/attempts/cp_<N>/` and note any new files created.
+   - Before Attempt `N`, copy target files outside the workspace to `~/.gemini/task-archive/<repo>/<TASK_DIR>/attempts/cp_<N>/` (NEVER copy source files into `tasks/<TASK_DIR>/` where search tools can confuse them with live code) and note any new files created.
    - *Forward Progress*: If Attempt `N` resolves a blocker to expose a downstream step, advance base to `cp_<N+1>`.
    - *No Progress / Wrong Hypothesis*: Restore ONLY modified files from `cp_<N>/` and delete newly created attempt files.
    - **STRICTLY FORBIDDEN**: `git restore .`, `git checkout .`, `git clean`, or `git checkout HEAD -- <file>` on uncommitted approved work.

@@ -48,12 +48,12 @@ Mỗi task chỉ được phép tồn tại đúng 3 tài liệu sống ở thư
 | `02_analysis_and_estimation.md` | Điều tra gốc rễ, kiến trúc, blast radius, ET | Baseline tĩnh sau Gate 1; chỉ append `## 6. Changelog` hoặc `## 7. Delta Plan`. |
 | `03_verification_and_handover.md` | Runbook, Gate 2, Tier 1/2, matrix bằng chứng, handover | Cập nhật liên tục qua từng vòng verify/retest. |
 
-Mọi bản nháp comment, báo giá ET hoặc giải trình bắt buộc lưu trong `evidence/changelog/*.md`; mọi ảnh chụp nằm ở `evidence/screenshots/`; mọi log/JSON machine receipt nằm ở `evidence/probes/`.
+Mọi bản nháp comment, báo giá ET hoặc giải trình bắt buộc lưu trong `evidence/changelog/*.md`; mọi ảnh chụp nằm ở `evidence/screenshots/`; mọi log/JSON machine receipt & `ux_flow_*.js` tái sử dụng nằm ở thư mục ẩn `evidence/.probes/` (tự ẩn khỏi search/linter); script scratch 1 lần đặt ở `brain/<conversation-id>/scratch/`; bản backup checkpoint `cp_<N>/` đặt ngoài workspace tại `~/.gemini/task-archive/<repo>/<TASK_ID>/attempts/`.
 
 ### 2.2. Các Chế Độ Tác Chiến & Sub-Commands
 - **`INVESTIGATE / ET-ONLY`** (`pt.py init <ID> --et-only`): Dành cho ticket điều tra lỗi hoặc báo ET (không sửa code). Tạo `01` gọn + `02` + `evidence/changelog/et.md` (nhãn `Dev Self-Test`, `[Blocking]`/`[Non-blocking]`), miễn tạo `03`.
 - **`FAST`** (Compact Mode): `01` & `02` ≤ 1 màn hình, `03` ≤ 60 dòng, tối đa 3–5 tiêu chí cốt lõi.
-- **`BUILD` / `DEEP` / `CRITICAL`**: `CRITICAL` (Thanh toán, Giỏ hàng, Auth, Core/Shared, DB Migration) bắt buộc gọi Subagent độc lập đọc diff & context đầy đủ ở cả Gate 1 và Gate 2.
+- **`BUILD` / `DEEP` / `CRITICAL`**: `CRITICAL` (Thanh toán, Checkout, tính giá/giảm giá Cart, Auth/RBAC, Order/Inventory, DB Migration, public API/security) bắt buộc gọi Subagent độc lập ở Gate 1 và Gate 2; `DEEP` (async race, perf, shared layout/config có side-effect) chạy Machine Self-Audit (không cần gọi Subagent trừ khi yêu cầu).
 - **`EPIC`** (≥ 2/5 tiêu chí: ≥2 repo, bảng DB mới, tích hợp bên thứ 3 mới, ≥3 màn hình mới, ET > 40h): Rã thành 3–7 sub-tasks độc lập (≤ 24h) trong `subtasks/<slug>/`.
 - **`BATCH-VERIFY`** (`/process-task verify ID1 ID2 ...`): Đọc context dự án + mở `.browser/` 1 lần, kiểm tra gộp nhiều ticket trên cùng store/staging.
 - **`Feedback Delta Mode`**: Đọc các mục `pending` từ `evidence/sync/feedback_ledger.json`, phân loại 5 nhóm (*Defect in Scope*, *Scope Change*, *Precondition Mismatch*, *Question*, *Duplicate*), kiểm tra 4-Quadrant Matrix trước khi sửa để tránh vòng lặp vá triệu chứng.
@@ -76,9 +76,32 @@ Skill tuân thủ chuẩn **Agent Skills** (`SKILL.md` + `scripts/`, `references
 
 ```bash
 # Cài đặt cho Gemini CLI / Antigravity / Agent Skills chuẩn chung:
-git clone git@github-cautung:CauTung/process-task.git ~/.gemini/config/skills/process-task
+git clone git@github.com:CauTung/process-task.git ~/.gemini/config/skills/process-task
 # Hoặc cho Claude Code / Codex:
-# git clone git@github-cautung:CauTung/process-task.git ~/.claude/skills/process-task
+# git clone git@github.com:CauTung/process-task.git ~/.claude/skills/process-task
+```
+
+### 4.0. Yêu Cầu Môi Trường, Cấu Hình Local & Công Cụ Khuyến Nghị (Setup Máy Mới)
+
+- **Bắt buộc cho `scripts/pt.py` & kiểm thử UI**: `python3` (≥ 3.10), `git`, `bash`, `curl`, `node` (≥ 18), và `google-chrome` / `chromium` (dùng kèm skill `repo-browser-session`).
+- **Cấu hình theo máy (tùy chọn — Zero-Config mặc định)**:
+  - Mặc định `pt.py` tự tìm task theo thư mục hiện tại (`cwd`) và thư mục cha. Nếu bạn để nhiều repo chung 1 gốc cố định (vd `/var/www/html` hoặc `~/projects`), chỉ cần set `export PT_WORKSPACES_ROOT="/var/www/html"` hoặc copy [`config/local.example.json`](config/local.example.json) thành `config/local.json` (đã gitignore).
+- **Khuyến nghị mạnh cho tốc độ & Search Hygiene**:
+  - **`ripgrep` (`rg`)**: Bắt buộc để `agy-fast` (`batch_search`) chạy tốc độ native (`< 70ms`) và **tôn trọng `.gitignore` / `.ignore` / `.git/info/exclude`** (nơi `pt.py init` tự động loại trừ `tasks/*/evidence/` và `tasks/*/raw_data*.json` khỏi kết quả search).
+  - **Plugin `agy-fast`** (trên Antigravity) cho `batch_search`, `apply_edits`, `quick_outline` (có thể tạo `rules/AGENTS.local.md` để tắt `run_checks` nếu muốn giữ Safe Execution Policy).
+- **Tùy chọn cho ticket có file đính kèm / visual diff**: `markitdown` (đọc PDF/DOCX trong `attachments/`) và `Pillow` (cho `diff_visual_snapshots.py`).
+
+```bash
+# Ubuntu / Debian (1 lệnh cho máy mới):
+sudo apt update && sudo apt install -y ripgrep python3 git curl
+# macOS:
+# brew install ripgrep
+
+# Tùy chọn Python (đọc PDF/DOCX & so sánh ảnh tri-panel):
+pip install --user markitdown pillow
+
+# Kiểm tra nhanh sau khi cài:
+rg --version && python3 --version && node --version
 ```
 
 ### 4.1. Bộ Lệnh Điều Phối 1 Bước (`scripts/pt.py`)
@@ -87,7 +110,7 @@ git clone git@github-cautung:CauTung/process-task.git ~/.gemini/config/skills/pr
 # 1. Khởi tạo task (resolve ClickUp/Client ID + scaffold + toolchain + feedback pending)
 python3 scripts/pt.py init TASK-1024
 python3 scripts/pt.py init TASK-1024 --et-only     # Chỉ tạo 01 + 02 cho task báo ET / điều tra
-python3 scripts/pt.py init EPIC-230 --epic         # Khởi tạo Epic
+python3 scripts/pt.py init EPIC-100 --epic         # Khởi tạo Epic
 
 # 2. Kiểm tra cục bộ trước khi đẩy code (Tier 1 + Diff Quality + Docker Health + Blast Radius + Diff Hash)
 python3 scripts/pt.py check-local TASK-1024 --repo /path/to/repo

@@ -218,9 +218,27 @@ def audit_single_repo(repo_dir):
     }
 
 
+def _default_fleet_root():
+    env_r = os.environ.get("PT_WORKSPACES_ROOT", "").strip()
+    if env_r:
+        first = os.path.expanduser(env_r.split(os.pathsep)[0].strip())
+        if os.path.isdir(first):
+            return first
+    cfg_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "config", "local.json"))
+    if os.path.isfile(cfg_path):
+        try:
+            roots = json.loads(open(cfg_path, encoding="utf-8").read()).get("workspaces_roots") or []
+            if roots and os.path.isdir(os.path.expanduser(str(roots[0]))):
+                return os.path.expanduser(str(roots[0]))
+        except Exception:
+            pass
+    return os.getcwd()
+
+
 def main():
+    default_root = _default_fleet_root()
     parser = argparse.ArgumentParser(description="Audit Shopify Projects Fleet for Agent Harness Readiness")
-    parser.add_argument("--root", default="/var/www/html", help="Root directory to scan (default: /var/www/html)")
+    parser.add_argument("--root", default=default_root, help="Root directory to scan (default: PT_WORKSPACES_ROOT, config/local.json, or cwd)")
     parser.add_argument("--json", action="store_true", help="Output audit results in JSON format")
     args = parser.parse_args()
 

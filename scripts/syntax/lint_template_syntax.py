@@ -67,7 +67,10 @@ def get_modified_template_files(repo_dir, task_dir=None, base_branch=None):
 
     # Tier 2: Check committed changes on task branch compared to base branch (e.g. origin/master...HEAD)
     resolved_base = base_branch or detect_base_branch(repo_dir)
-    for ref_spec in [f"origin/{resolved_base}...HEAD", f"{resolved_base}...HEAD", "HEAD~1...HEAD"]:
+    ref_specs = [f"origin/{resolved_base}...HEAD", f"{resolved_base}...HEAD"]
+    if not files:
+        ref_specs.append("HEAD~1...HEAD")
+    for ref_spec in ref_specs:
         try:
             diff_res = subprocess.run(
                 ["git", "-C", repo_dir, "diff", ref_spec, "--name-only"],
@@ -155,6 +158,17 @@ def lint_liquid_content(content, file_path):
                 "type": "EMPTY_FILTER_ARG",
                 "message": "Liquid filter has trailing colon `:` with missing argument before tag closing."
             })
+
+        # Shopify Liquid does NOT support grouping parentheses in {% if (...) %} / {% elsif %} / {% unless %}
+        for cond_m in re.finditer(r"\{%[-]?\s*(?:if|elsif|unless)\s+(.*?)[-]?%\}", line):
+            cond_expr = re.sub(r"""(?:'[^']*'|"[^"]*")""", "", cond_m.group(1))
+            if "(" in cond_expr or ")" in cond_expr:
+                issues.append({
+                    "line": idx,
+                    "file": file_path,
+                    "type": "LIQUID_GROUPING_PARENS",
+                    "message": "Shopify Liquid does not support grouping parentheses `(...)` in `if`/`elsif`/`unless` conditions — split into nested `if` blocks or intermediate boolean `assign` variables."
+                })
 
     # 2. Block Tag Balance (Stack validation)
     # Ignore raw blocks and comments (support optional whitespace-trimming dashes)

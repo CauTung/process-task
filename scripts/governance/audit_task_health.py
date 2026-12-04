@@ -28,6 +28,11 @@ def check_file_hygiene(task_dir):
     except Exception as e:
         return [f"Cannot read task directory {task_dir}: {e}"]
 
+    script_or_source_exts = (
+        ".py", ".sh", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx",
+        ".php", ".liquid", ".scss", ".css", ".rb", ".go",
+    )
+
     for entry in entries:
         fp = os.path.join(task_dir, entry)
         if os.path.isfile(fp):
@@ -45,6 +50,57 @@ def check_file_hygiene(task_dir):
                 )
             elif entry.startswith("04_") or entry.startswith("05_"):
                 violations.append(f"Forbidden satellite document `{entry}` violates 3-file hard cap.")
+            elif entry.lower().endswith(script_or_source_exts):
+                violations.append(
+                    f"Illegal scratch/source file at task root: `{entry}`. "
+                    "Keep one-off scripts in `brain/<conversation-id>/scratch/` and reusable CDP flows strictly in `evidence/.probes/ux_flow_*.js`."
+                )
+
+    evidence_dir = os.path.join(task_dir, "evidence")
+    if os.path.isdir(evidence_dir):
+        # 1. Forbid workspace pre-edit source checkpoints inside evidence/attempts/
+        attempts_dir = os.path.join(evidence_dir, "attempts")
+        if os.path.isdir(attempts_dir):
+            leaked_attempts = []
+            for r, _, fs in os.walk(attempts_dir):
+                for fn in fs:
+                    if fn != ".DS_Store":
+                        leaked_attempts.append(os.path.relpath(os.path.join(r, fn), task_dir))
+            if leaked_attempts:
+                sample = ", ".join(sorted(leaked_attempts)[:3])
+                violations.append(
+                    f"Workspace source checkpoint leak in `evidence/attempts/` ({len(leaked_attempts)} file(s), e.g. `{sample}`). "
+                    "Store pre-edit checkpoints outside workspace in `~/.gemini/task-archive/<repo>/<TASK_ID>/attempts/` (or run `pt.py handover` to archive & prune)."
+                )
+
+        # 2. Forbid evidence/scripts/ and ad-hoc scratch/source files anywhere under evidence/
+        scripts_dir = os.path.join(evidence_dir, "scripts")
+        if os.path.isdir(scripts_dir):
+            has_scripts = any(
+                fn != ".DS_Store"
+                for _, _, fs in os.walk(scripts_dir)
+                for fn in fs
+            )
+            if has_scripts:
+                violations.append(
+                    "Forbidden scratch directory `evidence/scripts/` inside task folder. "
+                    "Move one-off investigation scripts to `brain/<conversation-id>/scratch/`."
+                )
+
+        for r, dirs, fs in os.walk(evidence_dir):
+            dirs[:] = [d for d in dirs if d not in ("attempts", "scripts", "__pycache__", "node_modules")]
+            for fn in fs:
+                if fn == ".DS_Store":
+                    continue
+                rel = os.path.relpath(os.path.join(r, fn), task_dir).replace(os.sep, "/")
+                if fn.lower().endswith(script_or_source_exts):
+                    # Allow ONLY reusable ux_flow_*.js inside evidence/.probes/ (or legacy evidence/probes/)
+                    if re.match(r"^evidence/\.?probes/ux_flow_[A-Za-z0-9._-]+\.js$", rel):
+                        continue
+                    violations.append(
+                        f"Illegal scratch/source file inside task folder: `{rel}`. "
+                        "Keep one-off scripts in `brain/<conversation-id>/scratch/` and reusable CDP flows strictly as `evidence/.probes/ux_flow_*.js`."
+                    )
     return violations
 
 
@@ -67,7 +123,7 @@ def check_brain_leak_links(task_dir):
                         continue
                     for m in brain_re.finditer(line):
                         leaked = m.group(0)
-                        hint = "evidence/user_inputs/" if ".user_uploaded" in leaked else "evidence/screenshots/ or evidence/probes/"
+                        hint = "evidence/user_inputs/" if ".user_uploaded" in leaked else "evidence/screenshots/ or evidence/.probes/"
                         leaks.append(
                             f"Brain-path leak in `{fname}` (Line {idx}): `{leaked}` -> Copy/save durable files inside `tasks/<TASK_DIR>/{hint}`."
                         )
@@ -205,8 +261,20 @@ def check_machine_receipts(task_dir, evidence_links, verdict_03):
     except Exception:
         return []
 
-    probes_dir = os.path.join(task_dir, "evidence", "probes")
+    probe_dirs = [
+        d for d in (
+            os.path.join(task_dir, "evidence", ".probes"),
+            os.path.join(task_dir, "evidence", "probes"),
+        )
+        if os.path.isdir(d)
+    ]
     gaps = []
+
+    def find_probe_files(pattern):
+        found = []
+        for pd in probe_dirs:
+            found.extend(glob.glob(os.path.join(pd, pattern)))
+        return found
 
     # 1. Tier 1 / Blast Radius receipt check
     tier1_pass = bool(re.search(
@@ -215,53 +283,87 @@ def check_machine_receipts(task_dir, evidence_links, verdict_03):
         re.IGNORECASE | re.MULTILINE,
     ))
     if tier1_pass:
-        blast_files = glob.glob(os.path.join(probes_dir, "blast_radius_receipt*.json")) if os.path.isdir(probes_dir) else []
-        has_blast = bool(blast_files) or os.path.exists(os.path.join(probes_dir, "blast_receipt.json"))
-        if not has_blast:
+        blast_files = find_probe_files("blast_radius_receipt*.json") + find_probe_files("blast_receipt.json")
+        if not blast_files:
             gaps.append(
-                "Missing Tier 1 receipt (`evidence/probes/blast_radius_receipt.json`) despite `03` claiming Tier 1/Blast Radius PASS. Run `pt.py check-local`."
+                "Missing Tier 1 receipt (`evidence/.probes/blast_radius_receipt.json`) despite `03` claiming Tier 1/Blast Radius PASS. Run `pt.py check-local`."
             )
 
-    # 2. UI Audit receipt check (only when UI screenshots are linked in 03)
-    has_ui_screenshots = any(
-        item["link"].startswith("evidence/screenshots/") and item["link"].lower().endswith((".png", ".jpg", ".jpeg", ".webp"))
+    # 2. UI Audit receipt check (for post-fix UI screenshots, or any UI screenshots on final READY verdict)
+    is_precheck_verdict = "PRE-CHECK PASS" in v_upper
+    ui_screenshots = [
+        item["link"]
         for item in evidence_links
+        if item["link"].startswith("evidence/screenshots/")
+        and item["link"].lower().endswith((".png", ".jpg", ".jpeg", ".webp"))
+    ]
+    needs_ui_audit = (
+        any(not os.path.basename(p).lower().startswith("r0_") for p in ui_screenshots)
+        if is_precheck_verdict
+        else bool(ui_screenshots)
     )
-    if has_ui_screenshots:
-        ui_audits = glob.glob(os.path.join(probes_dir, "ui_audit_*.json")) if os.path.isdir(probes_dir) else []
+    if needs_ui_audit:
+        ui_audits = find_probe_files("ui_audit_*.json")
         if not ui_audits:
             gaps.append(
-                "Missing UI audit receipt (`evidence/probes/ui_audit_*.json`) for UI screenshots linked in `03`. Run `pt.py check-ui`."
+                "Missing UI audit receipt (`evidence/.probes/ui_audit_*.json`) for UI screenshots linked in `03`. Run `pt.py check-ui`."
             )
 
-    # 3. Tier 2 Remote Receipt check (only when Tier 2 explicitly PASSes on a non-local URL)
+    # 3. Tier 2 Remote Receipt check (only when Tier 2 explicitly PASSes on a code-deploy task with non-local URL)
+    is_non_code_audit = bool(re.search(
+        r"^\s*-\s*\*\*Feature Branch\*\*\s*:\s*`?N/A\b",
+        content_03,
+        re.IGNORECASE | re.MULTILINE,
+    ))
     tier2_pass = bool(re.search(
         r"^\s*-\s*\[[xX]\]\s*\*\*Tier 2[^*]*\*\*\s*:\s*PASS\b(?![^\n]*(?:PENDING|BLOCKED|WAIVED|N/A))",
         content_03,
         re.IGNORECASE | re.MULTILINE,
     ))
     has_remote_url = bool(re.search(r"https?://(?!(?:localhost|127\.0\.0\.1|0\.0\.0\.0)\b)[^\s)>\"']+", content_03, re.IGNORECASE))
-    if tier2_pass and has_remote_url:
-        if not os.path.exists(os.path.join(probes_dir, "remote_receipt.json")):
+    if tier2_pass and has_remote_url and not is_non_code_audit:
+        if not find_probe_files("remote_receipt.json"):
             gaps.append(
-                "Missing remote preview receipt (`evidence/probes/remote_receipt.json`) despite `03` claiming Tier 2 PASS. Run `pt.py check-ui` or `probe_remote_receipt.py`."
+                "Missing remote preview receipt (`evidence/.probes/remote_receipt.json`) despite `03` claiming Tier 2 PASS. Run `pt.py check-ui` or `probe_remote_receipt.py`."
             )
 
     return gaps
 
 
-def check_status_alignment(status_01, verdict_03):
+def is_et_only_task(task_dir, status_01):
+    if os.path.exists(os.path.join(task_dir, "03_verification_and_handover.md")):
+        return False
+    if status_01 and any(k in status_01.upper() for k in ("ET-ONLY", "ET ONLY", "INVESTIGATE")):
+        return True
+    p02 = os.path.join(task_dir, "02_analysis_and_estimation.md")
+    if os.path.exists(p02):
+        try:
+            txt = open(p02, "r", encoding="utf-8", errors="ignore").read(2500)
+            if re.search(r"Execution Profile\*\*\s*:\s*[^\n]*(?:ET-ONLY|ET ONLY|INVESTIGATE)", txt, re.IGNORECASE):
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def check_status_alignment(status_01, verdict_03, et_only=False):
+    if et_only:
+        return [] if status_01 else ["Missing Status in 01 (ET-ONLY task)"]
     if not status_01 or not verdict_03:
         return ["Missing Status in 01 or Verdict in 03"]
+
+    errors = []
+    if re.search(r"\|\s*VERDICT:|\b[XY]/[XY]\s+PASS\b|<TASK_ID>", verdict_03, re.IGNORECASE):
+        errors.append(f"Unreplaced template placeholder in `03` Verdict: `{verdict_03[:90]}`. Select one concrete verdict.")
 
     s_upper = status_01.upper()
     v_upper = verdict_03.upper()
 
     if "COMPLETED" in s_upper and not ("READY / PASS" in v_upper or "READY — WITH APPROVED EXCEPTIONS" in v_upper):
-        return [f"Status Mismatch: `01` claims COMPLETED, but `03` Verdict is `{verdict_03}`. premature completion forbidden."]
+        errors.append(f"Status Mismatch: `01` claims COMPLETED, but `03` Verdict is `{verdict_03}`. premature completion forbidden.")
     if "PRE-CHECK PASS" in v_upper and "COMPLETED" in s_upper:
-        return [f"Status Mismatch: `03` is PRE-CHECK PASS (Awaiting deploy/data), but `01` is marked COMPLETED."]
-    return []
+        errors.append(f"Status Mismatch: `03` is PRE-CHECK PASS (Awaiting deploy/data), but `01` is marked COMPLETED.")
+    return errors
 
 
 def main():
@@ -280,15 +382,24 @@ def main():
     hygiene_violations = check_file_hygiene(task_dir)
     brain_leaks = check_brain_leak_links(task_dir)
     status_01 = parse_01_status(task_dir)
+    et_only = is_et_only_task(task_dir, status_01)
     verdict_03, criteria, evidence_links = parse_03_verdict_and_matrix(task_dir)
+    if et_only and not verdict_03:
+        verdict_03 = "ET-ONLY / INVESTIGATE (03 exempt)"
     missing_evidence = check_evidence_file_existence(task_dir, evidence_links)
-    alignment_errors = check_status_alignment(status_01, verdict_03)
+    alignment_errors = check_status_alignment(status_01, verdict_03, et_only=et_only)
     receipt_gaps = check_machine_receipts(task_dir, evidence_links, verdict_03)
+
+    v_upper = (verdict_03 or "").upper()
+    is_precheck_or_blocked = et_only or ("PRE-CHECK PASS" in v_upper) or ("BLOCKED" in v_upper)
 
     # Check incomplete criteria
     incomplete_criteria = []
     for c in criteria:
         st = c["status"].upper()
+        # Allow honest `NOT RUN` on remote/deploy-pending items when overall verdict is PRE-CHECK PASS or BLOCKED
+        if is_precheck_or_blocked and "NOT RUN" in st and not any(bad in st for bad in ["RE-CHECK NEEDED", "NEEDS FIX"]):
+            continue
         if any(bad in st for bad in ["NOT RUN", "RE-CHECK NEEDED", "IN PROGRESS", "NEEDS FIX"]):
             incomplete_criteria.append(f"{c['id']} is `{c['status']}` (Line {c['line']})")
 
@@ -306,13 +417,17 @@ def main():
     passed_checks = max(0, total_checks - len(gaps))
     score = round((passed_checks / total_checks) * 100) if total_checks > 0 else 0
 
-    v_upper = (verdict_03 or "").upper()
     is_handover_ready_verdict = (
         "READY / PASS" in v_upper
         or "READY — WITH APPROVED EXCEPTIONS" in v_upper
         or "READY - WITH APPROVED EXCEPTIONS" in v_upper
     )
-    readiness = "READY_FOR_HANDOVER" if len(gaps) == 0 and is_handover_ready_verdict else "GAPS_DETECTED"
+    if len(gaps) == 0 and is_handover_ready_verdict:
+        readiness = "READY_FOR_HANDOVER"
+    elif len(gaps) == 0 and is_precheck_or_blocked:
+        readiness = "GATE_VERIFIED"
+    else:
+        readiness = "GAPS_DETECTED"
 
     report = {
         "task_dir": task_dir,

@@ -449,7 +449,7 @@ def main():
 
     # 4. Save Machine Receipt to Task Evidence if task-dir provided
     if args.task_dir:
-        probes_dir = os.path.join(args.task_dir, "evidence/probes")
+        probes_dir = os.path.join(args.task_dir, "evidence", ".probes")
         os.makedirs(probes_dir, exist_ok=True)
         receipt_path = os.path.join(probes_dir, "remote_receipt.json")
         try:

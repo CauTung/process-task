@@ -1,106 +1,89 @@
-# Three-Lens Requirement Synthesis Heuristics
+# Requirement Synthesis Heuristics (QA Core + Opt-In BA & End-User Lenses)
 
-This reference details the heuristics, boundary conditions, and invariant derivations for Section 3 of [`SKILL.md`](../SKILL.md).
+This reference defines how to derive concise, non-overlapping acceptance criteria in `01_requirement.md` for Section 3 of [`SKILL.md`](../SKILL.md).
 
 ---
 
-## 1. Core Synthesis Framework
+## 1. Core Principle: QA Is Always Required; BA & End-User Are Opt-In
 
-Requirements must be synthesized through **three senior lenses** using the formula:
+Every criterion uses the observable format:
 $$\text{Condition} \longrightarrow \text{Action} \longrightarrow \text{Observable Outcome}$$
 
-Formulate **only task-relevant criteria** (`AC 1..N`, `BA 1..N`, `QA 1..N`, `UX 1..N`) that genuinely apply to the feature/bug surface. NEVER generate fixed-slot boilerplate just to mark items `N/A`, and NEVER draft only developer happy-path criteria.
+**Never force all 3 sections on every ticket.** Generating artificial BA or End-User items for routine bugs, CSS tweaks, SEO tags, or backend/config fixes wastes tokens and duplicates QA checks.
 
-### ⚠️ Anti-Cargo-Cult Law (Mindset & Substance Over Mechanical Markup)
-Dividing criteria into `BA`, `QA`, and `UX` headers filled with mechanical developer syntax (`element.exists = true`, `count === 4`, `topA < topB`) is **STRICTLY FORBIDDEN**. The 3 lenses do not represent template formatting sections—they represent fundamentally distinct, non-technical stakeholder mindsets:
-1. **The Business Analyst (BA) Mindset (Commercial Purpose & Domain Integrity)**:
-   - Evaluates *Outcome & Coherence*. Does the feature fulfill the ticket's underlying commercial goal (e.g. conversion, clear shopping pathway, revenue protection)?
-   - Does data logic hold across business extremes (e.g. 0 items, 1 item, 20 items, single variant vs multiple variants)?
-   - Are commercial values (prices, promotions, stock levels, currencies) accurate and tamper-resistant?
-2. **The Adversarial QA Mindset (Destructive Skepticism & Boundary Hunting)**:
-   - Evaluates *Fragility & Side-Effects*. Assumes the implementation is broken until proven resilient under stress.
-   - Actively hunts for breaking points: irregular mobile viewports (360px–430px), tablet dimensions (768px–1024px), extreme text lengths (3-line titles), dynamic layout shifts during touch scrolling, rapid multi-click rage interactions.
-   - Prohibits superficial happy-path sign-offs on 1–2 pristine sample links.
-3. **The End-User Mindset (Visual Polish, Proportions & Frictionless Empathy)**:
-   - Evaluates *Aesthetic Fidelity & Human Perception*. An end-user perceives zero DOM trees or JSON payloads; they evaluate with their eyes and thumbs.
-   - Zero media distortion (squished, cropped, or blurry images).
-   - Zero awkward button/pill wrapping (no orphaned single pills on a second line).
-   - Proportional typography and whitespace harmonious with the rest of the application (never looking like an alien or bolted-on widget).
+| Lens | When to Include | Core Question Answered |
+| :--- | :--- | :--- |
+| **Ticket ACs (`AC 1..N`) + QA (`QA 1..N`)** | **ALWAYS (Mandatory Core)** | *"Does every function, UI/UX technical requirement, edge case, and adjacent area work without breaking?"* |
+| **BA (`BA 1..N`)** | **OPT-IN** — Only when the task introduces or changes business rules, calculations, pricing/promotions, RBAC/permissions, entity state machines, or ambiguous commercial requirements. **Omit completely** for routine bugfixes / pure styling / clear technical specs. | *"Does the behavior satisfy the business rules, domain boundaries, and commercial intent?"* |
+| **Real End-User (`UX 1..N`)** | **OPT-IN** — Only when the task creates or meaningfully changes a **human-facing interaction or product journey** (e.g., new screen/flow, search/filter UX, checkout/cart UX, interactive widget/form, legibility/hierarchy overhaul). **Omit completely** for technical/SEO/schema/config/API/minor-bug tasks. | *"As a real person holding this product, is it immediately clear, effortless, trustworthy, and aligned with what I expect?"* |
+
+### Anti-Cargo-Cult Law
+- Never write mechanical developer assertions (`element.exists = true`, `count === 4`, `topA < topB`) as requirements in `01_requirement.md` (put technical selectors/probes in `02` Section 5).
+- Never duplicate a QA technical check under the End-User section. If a check is about `44px` tap targets, `overflow-x`, `inputmode`, `F5` reload, or broken aspect ratios, it belongs strictly in **QA**.
+
+### QA Checklist Immutability Law (Report, Do Not Mutate)
+- Inherit all client/QA checklist items **verbatim** as `AC 1..N` in `01_requirement.md`.
+- **FORBIDDEN** to alter, soften, or delete client ACs. If an AC is blocked or unfeasible due to platform limits, keep it verbatim in `01`, mark `FAILED` or `BLOCKED` (with technical proof) in `03`, and report transparently.
 
 ---
 
-## 2. Tier 2.1 — Business Analyst (BA) & Business Logic Lens (`AC 1..N`, `BA 1..N`)
+## 2. Core Lens — QA: Functional, Technical UI/UX, Edge Cases & Regression (`QA 1..N`)
 
-### 🛡️ QA Checklist Immutability Law (Report, Do Not Mutate)
-- Inherit all QA/Client test cases and checklist items **verbatim** (`AC 1..N`) into `01_requirement.md`.
-- **STRICTLY FORBIDDEN** to alter, soften, or delete client test cases.
-- If an item is technically unfeasible or blocked by platform limits during development, retain it as-is in `01` and `02`, mark `[FAILED]` or `[BLOCKED (with concrete technical rationale)]` in `03`, and report transparently.
+*Always required.* QA owns **verifying that functionality, technical UI/UX, edge cases, and surrounding components all behave correctly under real and adversarial conditions.**
 
-### BA Thinking Heuristics (Deriving `BA 1..N`)
-1. **Data Combinatorics & Boundaries**:
-   - Empty collections (0 items), exactly 1 item, large collections / volume thresholds.
-   - Pagination boundaries (first, middle, last, past end).
-   - Partial, null, undefined, or missing optional fields.
-2. **State Machine Lifecycles**:
-   - Guest vs authenticated user state transitions.
-   - Status transitions (e.g. Draft -> Pending -> Approved -> Cancelled).
-   - Cart, session, or checkout preservation across login/logout or page reloads.
-3. **Security & Data Privacy**:
-   - Anti-enumeration (e.g. login/reset password error messages do not reveal user existence).
-   - Authorization scopes and role-based access control (RBAC).
-   - Rate limiting and mutation protection.
-4. **Actionable Error Recovery**:
-   - Clear, user-actionable error messages (zero silent dead-ends).
+Tag technical safety invariants as `[Derived]`. Tag dev-suggested scope additions (e.g., retry UI) as `[Proposed]` (requires explicit user approval before implementation; never add retries to non-idempotent mutations/payments without verified idempotency).
 
----
+### QA Heuristics (`QA-00`..`QA-06` in [`evaluation_criteria.yaml`](../resources/rubrics/evaluation_criteria.yaml) — select what applies; N/A requires 1-line reason tied to `task_types`)
+0. **Requirement Testability (`QA-00`, runs first)**: Confirm ACs are unambiguous, scope (in/out) is fixed, and assumptions are logged explicitly before coding/testing.
+1. **Functional & Input Boundaries (`QA-01`)**:
+   - Empty (0), single (1), large/extreme per task type (`api/data/cli/library`: define threshold before testing, default 1,000 & 10,000 records; `ui`: pagination last page, max page size, extreme multi-line text overflow).
+   - Invalid/malformed inputs, missing fields, special characters/Unicode — rejected gracefully with zero 500s or uncaught exceptions.
+2. **Technical UI/UX, Accessibility & Multi-Device (`QA-02`)**:
+   - Responsive anchors (`375px` mobile + `1440px` desktop, plus `360px–430px` when layout-sensitive), zero horizontal overflow, tap targets `>= 44x44px`, keyboard + visible focus, `inputmode`/`autocomplete`, mobile WebKit quirks (`100dvh`, `>= 16px` input font-size), intact media. (Non-UI tasks: `N/A` with 1-line reason.)
+3. **Intermediate States, Stress & Zero Regression (`QA-03`)**:
+   - Loading/error/partial states, rapid clicks / double submits guarded via disable/debounce/idempotency, race safety, `F5` reload, intermediate transitions (never test only mount + submit), sibling DOM integrity, multi-store parity, and 100% clean-slate fallbacks.
+4. **Fresh Evidence, Non-Functional & Build Health (`QA-04`, `QA-05`, `QA-06`)**:
+   - Every `PASS` backed by fresh machine receipts generated **after** the last code change (tagged with commit/fingerprint or timestamp).
+   - Non-functional checks as applicable: security (XSS/injection/authz/no secrets), performance (CLS, slow network, no N+1), accessibility (contrast/alt/labels/SR semantics), data/encoding (Unicode/diacritics, timezone, number/date/currency formats).
+   - Build, lint, typecheck, existing tests (`pt.py check-local`), and tested rollback/recovery path for migrations/data changes.
+   - Tag any `FAIL` with severity (`blocker` / `major` / `minor`). `WAIVED` and `NEEDS_HUMAN_CHECK` never count as `DONE` without explicit approver/rationale or human confirmation.
 
-## 3. Tier 2.2 — Adversarial QA & Destructive Lens (`QA 1..N`)
-
-Tag technical safety invariants as `[Derived]`. Tag dev-suggested scope/behavior additions (e.g. retry UI) as `[Proposed]` (requires explicit user approval during plan review; never add retries to non-idempotent mutations/payments without verified idempotency).
-
-### Adversarial QA Heuristics (Deriving `QA 1..N`)
-1. **Negative & Malformed Inputs**:
-   - Boundary overflows, SQL/XSS injections, special characters, non-ASCII/Unicode.
-   - System rejects gracefully with standard error responses; zero 500s or uncaught exceptions.
-2. **Concurrency & Interaction Stress**:
-   - Rage clicks and rapid multi-taps debounced or disabled during in-flight requests.
-   - Race conditions handled (latest response wins; stale requests ignored).
-   - Duplicate form/order submissions strictly prevented via idempotency or submission locks.
-3. **Platform, Viewport & Multi-Store Realities**:
-   - Responsive verification: Core Anchors at Mobile 375px and Desktop 1440px, with boundary sweep across the 360px–430px mobile spectrum.
-   - iOS Safari WebKit quirks: `100dvh` instead of `100vh` for drawers/modals; input `font-size >= 16px` to prevent auto-zoom.
-   - Multi-Store / Multi-Region: When codebases serve multiple stores/themes (e.g. AU/NZ/SG/US), verify each target store individually — never extrapolate 1 store's pass to others as 3rd-party app embeds, market metafields, and theme settings differ per region.
-4. **Intermediate State Transition Verification (Anti-Terminal Blindspot)**:
-   - For interactive UI (modals, option/swatch selectors, dropdowns, multi-step wizards, accordions), actively verify intermediate clicks and active/disabled transitions — never test only initial mount and final submit.
-5. **Contextual Siblings & Side-Effect Inspection**:
-   - When an interaction updates state or DOM, inspect adjacent sibling elements (price labels, stock badges, SKUs, CTA buttons) to confirm zero layout corruption or leaked raw template tags/HTML (e.g. `<span class=money>`).
-6. **Clean-Slate Fallback Autonomy (Anti-Residual Trap)**:
-   - When testing fallback mechanisms (e.g. alt text or DOM fallback when metafields/APIs are absent), verify under a 100% clean slate where all primary and legacy metadata are completely stripped. Residual legacy fields mask broken fallback gates.
+### Backend, API, Data & Integration Adversarial Checklist (Stack-Agnostic — Select What Applies)
+1. **Input Shape & Type Confusion**: Test unexpected scalar/array/object/null/empty/whitespace/overflow/duplicate-key/oversized inputs across query, headers, body, and CLI args — reject cleanly (`400`/`403`/`422`/non-zero exit), never `500` or unhandled crash.
+2. **Auth, Transport & Caching Boundaries**: Authenticated, tokenized, or user-scoped responses must never emit shared-cache headers (`Cache-Control: public`) or unintended session cookies (`Set-Cookie`) on stateless endpoints; inspect real framework/library wrapper defaults (streaming, response builders, middleware, serialization) so passed headers/flags aren't silently overridden; use constant-time secret comparison and verify HTTP verb semantics (`GET`/`HEAD`/`OPTIONS`) and status separation (`401` vs `403` vs `404`).
+3. **Cross-Layer Normalization, Encoding & Uniqueness**: Keep normalization (trim, case-folding, Unicode, null/default coercion, timezone/UTC) consistent across storage (`GROUP BY`/unique keys/indexes), app logic, and serializers so near-duplicates cannot bypass deduplication; scrub/handle malformed UTF-8, control characters, and format-reserved characters (`XML`/`JSON`/`CSV`/`HTML`/`SQL`/`URL`) without silently dropping valid records or breaking output well-formedness.
+4. **Concurrency, Atomicity & Resource Bounds**: Bound memory/time on large datasets (streaming/cursor/chunking + buffer flush); write generated files/artifacts atomically (unique temp path -> rename, unlink on failure); guard private artifacts from direct static/public URL bypass; enforce idempotency and overlap/race protection on mutations and scheduled jobs.
+5. **Runtime Infrastructure & Routing Parity**: Verify reverse proxies, web servers, CDNs, edge rules (e.g., static extension routing for `.xml`/`.json`, body/timeout limits), and cross-user filesystem permissions (cron/worker vs web server) match production rather than assuming local routing/runtime equals live.
 
 ---
 
-## 4. Tier 2.3 — Real End-User & Consumer Ergonomics Lens (`UX 1..N`)
+## 3. Opt-In Lens — BA: Business Rules & Domain Integrity (`BA 1..N`)
 
-### UX Thinking Heuristics (Deriving `UX 1..N`)
-1. **Observable Feedback & State Indicators**:
-   - Loading skeletons or spinners during network requests.
-   - Disabled states on buttons to prevent duplicate actions.
-   - Clear feedback on success (toast, checkmark, transition).
-2. **Input Ergonomics**:
-   - Proper `inputmode` (e.g. `numeric`, `email`, `tel`) and `autocomplete` attributes.
-   - Clipboard paste handling without corruption.
-   - Focus management on modal open/close and form validation errors.
-3. **State Resilience**:
-   - F5 page reload or back/forward navigation preserves entered form data on validation error.
-   - Deep-linking and URL state synchronization where expected.
-4. **Touch & Layout Ergonomics**:
-   - Mobile tap targets $\ge 44 \times 44\text{px}$.
-   - Zero horizontal overflow (`document.documentElement.scrollWidth <= window.innerWidth`).
-5. **Aesthetic Fidelity & Visual Harmony**:
-   - *Media Aspect Ratio Integrity*: Zero distorted, stretched, or squished media (`object-fit: cover/contain` with strict aspect ratio preservation matching canonical designs).
-   - *Flow & Grid Resilience (Zero Orphan Wraps)*: Button rows, size pills, tag lists, and chips must maintain balanced flow across realistic mobile viewports (360px–430px) without jagged, single-item orphan lines.
-   - *Typographic Hierarchy & Truncation*: Heading and body font sizes must align with established design system scales; multi-line labels must be resiliently constrained (e.g. `line-clamp`, `text-overflow: ellipsis`) to prevent card boundary blowouts.
-   - *Proportional Spacing & Rhythm*: Vertical whitespace and horizontal padding must be proportionate to surrounding components, avoiding barren voids or cramped boundaries.
-6. **Thresholds & Applicability**:
-   - Use numeric timing/sizing thresholds only when stakeholder-approved.
-   - If the entire UX lens is inapplicable (e.g. headless backend, CLI, data migration), state `N/A` with a 1-line technical rationale.
+*Include ONLY when the task involves business logic, domain calculations, state workflows, permissions, or commercial trade-offs. Omit this section for standard technical/UI tasks.*
+
+### BA Heuristics
+1. **Commercial & Operational Accuracy**:
+   - Prices, discounts, tax/shipping thresholds, inventory visibility, and currency rules match business policy without rounding or tampering loopholes.
+2. **State Machine & Lifecycle Rules**:
+   - Valid vs invalid status transitions (e.g., Draft -> Pending -> Approved -> Cancelled), guest vs authenticated transitions, and cross-session cart/account continuity.
+3. **Authorization & Privacy Rules**:
+   - Role-based access boundaries (RBAC), ownership isolation, anti-enumeration on auth/recovery flows, and PII exposure rules.
+4. **Business Exception Policy**:
+   - Explicit business handling when preconditions fail (block vs degrade vs hide vs actionable customer guidance — zero silent dead-ends).
+
+---
+
+## 4. Opt-In Lens — Real End-User: Product Perspective & Human Expectation (`UX 1..N`)
+
+*Include ONLY when the task builds or meaningfully reshapes a user-facing feature or journey. Omit completely for SEO/schema/config/API/minor bugfix tasks.*
+
+**Mindset**: Step completely out of developer/QA mode. Imagine a real person holding their phone or laptop trying to get something done — **no DOM, no CSS, no pixel measurements**. Evidence for `EU-*` criteria is **screenshot/recording + a structured note** *(what was seen, what a real user would expect, gap if any)*. Evaluate:
+
+1. **Immediate Clarity (Mental Model)**:
+   - Within 3–5 seconds of looking at the screen, does a first-time user understand what this is, what happens if they interact with it, and what to do next — without guessing or reading instructions?
+2. **Effortless Flow & Continuity**:
+   - Can they accomplish their real goal smoothly with minimal friction — no unnecessary extra steps, no jarring context loss (losing scroll position, obstructive popups), and no ambiguous waiting where they wonder if their tap registered?
+3. **Trust & Perceived Product Craft**:
+   - Does it feel natural, cohesive, and trustworthy as part of the product (not bolted-on, cluttered, hard to read, or inconsistent), with clear language that never makes users afraid of clicking the wrong thing?
+4. **Real-World Context & Empathy**:
+   - Under real usage conditions (one-handed mobile browsing, slow connection, changing their mind and going back, or encountering zero data like an unreviewed item), is the experience polite, sensible, and aligned with human expectations?

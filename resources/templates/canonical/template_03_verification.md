@@ -1,7 +1,8 @@
 # Verification & Handover: [<TASK_ID>] <Task Title>
 <!-- Strip instructional HTML comments when generating the actual task file. Compact Mode (FAST): keep <= 60 lines total. Omit Section 1.4 when no blockers/exceptions exist, and omit Section 4.3 in Round 1. -->
 
-- **Overall Verdict**: [VERDICT: READY / PASS (Y/Y PASS, 0 FAIL, N N/A) | VERDICT: READY — WITH APPROVED EXCEPTIONS (Y/Y PASS, 0 FAIL, N N/A | Gate: WAIVED) | VERDICT: PRE-CHECK PASS — LOCAL VERIFIED; AWAITING PR MERGE & CI/CD DEPLOY (Y/Y Local PASS | Remote Pending Deploy) | VERDICT: IN PROGRESS — PRE-CHECK PASS (Pending Remote Data/Sign-off) | VERDICT: READY — PENDING HUMAN CHECK (Y/Y Agent PASS, H Pending Human Check) | VERDICT: IN PROGRESS / NOT READY (X/Y PASS, Z FAIL) | VERDICT: BLOCKED (X/Y PASS, Z BLOCKED)]
+<!-- Valid Verdicts: VERDICT: READY / PASS (Y/Y PASS, 0 FAIL, N N/A) | VERDICT: READY — WITH APPROVED EXCEPTIONS (Y/Y PASS | Gate: WAIVED) | VERDICT: PRE-CHECK PASS — LOCAL VERIFIED; AWAITING PR MERGE & CI/CD DEPLOY | VERDICT: IN PROGRESS — PRE-CHECK PASS (Pending Remote Data/Sign-off) | VERDICT: READY — PENDING HUMAN CHECK | VERDICT: IN PROGRESS / NOT READY | VERDICT: BLOCKED -->
+- **Overall Verdict**: VERDICT: NOT STARTED (Awaiting Implementation)
 - **Required Gates Summary**: See Section 2 below (Single Source of Truth for Gate 2, Tier 1 Local, and Tier 2 Remote)
 - **Last Retest Round**: [Round 1 | Round 2 | Round 3]
 - **Feedback Watermark**: [Initial Ticket Sync | Comment #<ID> / Sync <timestamp>]
@@ -54,8 +55,8 @@
 ## 2. Required Quality & Review Gates
 <!-- Mark inapplicable gates N/A (with reason). For web apps/themes, unpushed local code is BLOCKED (Awaiting Deploy), NEVER N/A. Format waivers as WAIVED (Approver: <name>, Rationale: <reason>, Limits: <scope>). -->
 
-- [ ] **Gate 2: Code Review**: [PASS (Audited by Subagent — CRITICAL) | PASS (Machine Self-Audit — DEEP) | WAIVED (with approver & rationale) | BLOCKED (No Subagent) | RE-CHECK NEEDED | NOT RUN | N/A (FAST/BUILD)]
-  - *Auditor*: [Tech Lead Subagent (CRITICAL) | Machine Self-Audit (DEEP) | N/A]
+- [ ] **Gate 2: Code Review**: [PASS (Audited by Subagent — CRITICAL) | PASS (Machine Self-Audit — DEEP) | PASS (Lightweight Self-Audit — BUILD) | WAIVED (with approver & rationale) | BLOCKED (No Subagent) | RE-CHECK NEEDED | NOT RUN | N/A (FAST)]
+  - *Auditor*: [Tech Lead Subagent (CRITICAL) | Machine Self-Audit (DEEP) | Lightweight Adversarial Self-Audit (BUILD) | N/A]
   - *Scope Inspected*: Full surrounding context + git status --porcelain + revision diff + verification-loop receipts
   - *Status Note*: [Audit clean, zero regressions / WAIVED: User approved override with rationale]
 - [ ] **Tier 1: Done Local Quality Gates**: [PASS | FAILED | RE-CHECK NEEDED | NOT RUN]
@@ -70,38 +71,32 @@
 
 ---
 
-## 3. Living Acceptance Verification Matrix (3 Perspectives)
+## 3. Living Acceptance Verification Matrix
 <!-- Save UI screenshots strictly in evidence/screenshots/r<round>_<ac_id>_<viewport>.png (never in images/). Require raw machine proof for PASS.
-AESTHETIC & PROPORTIONAL MANDATE: For UI tasks, boolean DOM existence (element.exists) alone is rejected. Proof must verify aspect ratio integrity (no squished media), flow resilience (no awkward orphaned button/pill wraps across 360px–430px), typography scale, and zero layout shift.
-ANTI-CARGO-CULT: BA = Commercial outcome & data coherence; QA = Destructive breakdown & boundary hunting; UX = Human perception & visual polish. Ensure Protocol F (Discerning Stakeholder Sanity Gate) is fully confirmed before sign-off.
-For non-UI tasks (Data/CSV Migration, Backend API, CWV Performance), use the same Section 3 structure with API/Job/Before-vs-After Lighthouse receipts. For multi-store tasks (AU/NZ/SG/US), verify each target store individually. -->
+Include 3.1 (AC + QA) for every task. Include 3.2 (BA) and 3.3 (Real End-User) ONLY if those subsections exist in 01_requirement.md — omit otherwise. -->
 
-### 3.1 Business Analyst (BA) & Business Rules Perspective
-- [ ] **AC 1 [<Explicit ticket AC from QA>]**: [PASS | FAILED | BLOCKED | NOT RUN | RE-CHECK NEEDED | Needs Human Check]  
-  - *Target Surface / Input*: [Desktop 1440px & Mobile 375px | Store/Region | API Endpoint | Matrixify Job / Sitemap URL]
+### 3.1 Ticket ACs & QA Verification (Functional, Technical UI/UX, Edge Cases & Regression)
+- [ ] **AC 1 [<Explicit ticket AC>]**: [PASS | FAILED | BLOCKED | NOT RUN | RE-CHECK NEEDED | Needs Human Check]  
+  - *Target Surface / Input*: [Desktop 1440px & Mobile 375px | Store/Region | API Endpoint | CLI]
   - *Tested Build / Commit*: `<commit_hash_or_build_id>`
-  - *Evidence*: `[r1_ac1](evidence/screenshots/r1_ac1_desktop_1440.png)` (Screenshot, Network/API payload, Before/After table, or Console log)
+  - *Evidence*: `[r1_ac1](evidence/screenshots/r1_ac1_desktop_1440.png)` (Screenshot, audit JSON, API payload, or CLI log)
   - *Observation*: Concise description of observed runtime behavior.
-- [ ] **BA 1 [<Task-Relevant Business / Boundary / State Rule>]**: [PASS | FAILED | BLOCKED | NOT RUN | RE-CHECK NEEDED | Needs Human Check]  
+- [ ] **QA 1 [<Functional / Edge / Viewport / A11y / Intermediate State / Sibling Regression Check>]**: [PASS | FAILED | BLOCKED | NOT RUN | RE-CHECK NEEDED | Needs Human Check]  
   - *Tested Build / Commit*: `<commit_hash_or_build_id>`
-  - *Evidence*: `<boundary proof / state trace / error recovery check>`
+  - *Evidence*: `<375px & 1440px screenshot / audit JSON / malformed payload / F5 / sibling DOM inspect>`
   - *Observation*: Concise description of observed runtime behavior.
 
-### 3.2 Adversarial QA & Destructive Perspective (Negative, Edge & Side-Effects)
-- [ ] **QA 1 [<Task-Relevant Negative / Boundary / Viewport / Multi-Store / Concurrency Check>]**: [PASS | FAILED | BLOCKED | NOT RUN | RE-CHECK NEEDED | Needs Human Check]  
+### 3.2 Business Rules (`BA` — Omit if Not in `01`)
+- [ ] **BA 1 [<Business Rule / State Transition / RBAC Check>]**: [PASS | FAILED | BLOCKED | NOT RUN | RE-CHECK NEEDED | Needs Human Check]  
   - *Tested Build / Commit*: `<commit_hash_or_build_id>`
-  - *Evidence*: `<Malformed payload trace / 375px & 1440px screenshot / multi-store receipt / concurrency trace>`
+  - *Evidence*: `<boundary proof / state trace / error policy check>`
   - *Observation*: Concise description of observed runtime behavior.
-- [ ] **QA 2 [<Task-Relevant Intermediate State / Contextual Sibling / Blast-Radius Check>]**: [PASS | FAILED | BLOCKED | NOT RUN | RE-CHECK NEEDED | Needs Human Check]  
-  - *Tested Build / Commit*: `<commit_hash_or_build_id>`
-  - *Evidence*: `<Multi-state click trace / sibling DOM textContent & innerHTML inspect>`
-  - *Observation*: Intermediate states and adjacent sibling nodes verified intact with zero layout regression or unescaped markup.
 
-### 3.3 End-User & Consumer Ergonomics Perspective (UX & Resilience)
-- [ ] **UX 1 [<Task-Relevant Feedback / Input / F5 Reload / Touch Ergonomics>]**: [PASS | FAILED | BLOCKED | NOT RUN | RE-CHECK NEEDED | Needs Human Check | N/A (with reason)]  
+### 3.3 Real End-User Perspective (`UX` — Omit if Not in `01`)
+- [ ] **UX 1 [<Clarity / Flow Continuity / Trust / Real-World Context Check>]**: [PASS | FAILED | BLOCKED | NOT RUN | RE-CHECK NEEDED | Needs Human Check]  
   - *Tested Build / Commit*: `<commit_hash_or_build_id>`
-  - *Evidence*: `<Screenshot / DOM attribute audit / F5 reload trace>`
-  - *Observation*: Concise description of observed runtime behavior.
+  - *Evidence*: `<visual walkthrough / real-user flow check>`
+  - *Observation*: Concise human-perspective observation (clear, low-friction, cohesive, sensible in real usage).
 
 ---
 
@@ -111,7 +106,7 @@ For non-UI tasks (Data/CSV Migration, Backend API, CWV Performance), use the sam
 ### 4.1 Attempt Ledger (Verify-Fix Loop)
 | Attempt | Bug Type | Hypothesis | Target Files | Probe Result | Reverted? | Notes / Evidence |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| 0 (baseline) | Logic | N/A (pre-fix probe) | N/A | FAIL (expected RED) | N/A | Probe tier 1/2/3; evidence in `evidence/probes/` |
+| 0 (baseline) | Logic | N/A (pre-fix probe) | N/A | FAIL (expected RED) | N/A | Probe tier 1/2/3; evidence in `evidence/.probes/` |
 | 1 | Logic | <hypothesis> | `path/to/file` | PASS / FAIL | Y (cp_1) / N | <notes> |
 
 ### 4.2 Historical Rounds (Narrative Compacted)

@@ -123,7 +123,7 @@ def lint_comment(text):
         issues.append({
             "severity": "FAIL",
             "rule": "NO_LOCAL_EVIDENCE_PATHS",
-            "message": f"Found local filesystem/task paths ({', '.join(local_hits[:3])}) that QA/PM cannot open on ClickUp/Jira. Upload files via `task_sync.py --attach` and link attachment URLs instead."
+            "message": f"Found local filesystem/task paths ({', '.join(local_hits[:3])}) that QA/PM cannot open on ClickUp/Jira. Upload files to the ticket (via tracker UI or task-sync --attach) and link remote attachment URLs instead."
         })
 
     # 6. External Dependency without Action Required Block
