@@ -690,7 +690,45 @@ def cmd_check_ui(args):
     return 0 if (br.returncode == 0 and oracle_rc == 0) else 1
 
 
-def extract_handover_block(task_dir):
+def is_mr_project_task(task_dir, repo_dir=None):
+    """Detect Moustache Republic (MR) dedicate project tasks from ticket metadata or workspace AGENTS/CLAUDE docs."""
+    ticket_markers = (
+        "[jiramr]",
+        "mr resouce allocate",
+        "mr resource allocate",
+        "901820271605",
+        "\"resource allocate\"",
+    )
+    for fn in ("00_clickup_ticket.md", "raw_data.json"):
+        fp = os.path.join(task_dir, fn)
+        if os.path.isfile(fp):
+            try:
+                low = open(fp, encoding="utf-8", errors="ignore").read(32768).lower()
+                if any(m in low for m in ticket_markers):
+                    return True
+            except Exception:
+                pass
+
+    roots = []
+    inferred = infer_repo_dir(task_dir, None)
+    for cand in (inferred, repo_dir):
+        if cand and cand not in roots:
+            roots.append(cand)
+    ws_markers = ("moustacherepublic", "moustache republic", "[jiramr]")
+    for root in roots:
+        for doc in ("AGENTS.md", "CLAUDE.md"):
+            fp = os.path.join(root, doc)
+            if os.path.isfile(fp):
+                try:
+                    low = open(fp, encoding="utf-8", errors="ignore").read(32768).lower()
+                    if any(m in low for m in ws_markers):
+                        return True
+                except Exception:
+                    pass
+    return False
+
+
+def extract_handover_block(task_dir, is_mr=False):
     p03 = os.path.join(task_dir, "03_verification_and_handover.md")
     if not os.path.exists(p03):
         return None, None
@@ -699,10 +737,12 @@ def extract_handover_block(task_dir):
     if not sec5_m:
         return None, None
     sec5 = re.sub(r"\n---\s*\Z", "", sec5_m.group(1).strip()).strip()
-    opt_b = re.search(r"###\s*Option\s*B[^\n]*\n(.+)$", sec5, re.DOTALL | re.IGNORECASE)
+    opt_b = re.search(r"###\s*(?:Option\s*B|QA\s*Handover)[^\n]*\n(.+)$", sec5, re.DOTALL | re.IGNORECASE)
     if opt_b and "<QA_or_PM_Name>" not in opt_b.group(1):
         return "Option B", opt_b.group(1).strip()
-    opt_a = re.search(r"###\s*Option\s*A[^\n]*\n(.+?)(?=\n###\s*Option\s*B|\Z)", sec5, re.DOTALL | re.IGNORECASE)
+    opt_a = re.search(r"###\s*Option\s*A[^\n]*\n(.+?)(?=\n###\s*(?:Option\s*B|QA\s*Handover)|\Z)", sec5, re.DOTALL | re.IGNORECASE)
+    if is_mr:
+        return None, None
     if opt_a:
         return "Option A", opt_a.group(1).strip()
     return "Section 5", sec5
@@ -724,17 +764,33 @@ def cmd_handover(args):
     if health.stderr.strip():
         print(health.stderr.strip(), file=sys.stderr)
 
-    option_kind, text = extract_handover_block(task_dir)
-    out_path = args.out or os.path.join(task_dir, "evidence", "changelog", "handover.md")
+    mr_project = is_mr_project_task(task_dir, repo_dir)
+    option_kind, text = extract_handover_block(task_dir, is_mr=mr_project)
+    default_filename = "qa_handover.md" if mr_project else "handover.md"
+    out_path = args.out or os.path.join(task_dir, "evidence", "changelog", default_filename)
     if text:
         os.makedirs(os.path.dirname(out_path), exist_ok=True)
         with open(out_path, "w", encoding="utf-8") as f:
             f.write(text + "\n")
         print(f"\n[Exported {option_kind}] -> {out_path}")
 
+    if mr_project and not text:
+        if os.path.exists(out_path):
+            print(f"[Notice] MR project detected: skipping Option A handover.md; linting {default_filename} only.")
+            lint = run_cmd([sys.executable, script_path("governance", "lint_handover.py"), out_path])
+            print("\n" + lint.stdout.strip())
+            if lint.stderr.strip():
+                print(lint.stderr.strip(), file=sys.stderr)
+            mirror_task_to_archive(task_dir, repo_dir)
+            return 0 if (health.returncode == 0 and lint.returncode == 0) else 1
+        print(f"[Notice] MR project detected: Option A handover.md omitted; create {out_path} only.")
+        mirror_task_to_archive(task_dir, repo_dir)
+        return 0 if health.returncode == 0 else 1
+
     lint_target = out_path if (option_kind == "Option B" and os.path.exists(out_path)) else task_dir
     if option_kind == "Option A":
         print("[Notice] Extracted Option A (PR Handoff). Skipping Option B QA handover lint.")
+        mirror_task_to_archive(task_dir, repo_dir)
         return 0 if health.returncode == 0 else 1
 
     lint = run_cmd([sys.executable, script_path("governance", "lint_handover.py"), lint_target])
@@ -742,7 +798,6 @@ def cmd_handover(args):
     if lint.stderr.strip():
         print(lint.stderr.strip(), file=sys.stderr)
 
-    repo_dir = infer_repo_dir(task_dir, args.repo)
     mirror_task_to_archive(task_dir, repo_dir)
     return 0 if (health.returncode == 0 and lint.returncode == 0) else 1
 

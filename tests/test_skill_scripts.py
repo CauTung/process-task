@@ -173,6 +173,28 @@ class TestProcessTaskSkill(unittest.TestCase):
             self.assertEqual(res_ho.returncode, 0, res_ho.stdout + res_ho.stderr)
             self.assertTrue((tdir / "evidence" / "changelog" / "handover.md").exists())
 
+            # MR project (`[JiraMR]`): skip Option A handover.md, emit/lint qa_handover.md only
+            mr_dir = Path(tmp) / "tasks" / "ASC-999"
+            (mr_dir / "evidence" / "changelog").mkdir(parents=True)
+            (mr_dir / "00_clickup_ticket.md").write_text("# [ASC-999] [JiraMR] Sample MR Task\n", encoding="utf-8")
+            (mr_dir / "01_requirement.md").write_text("- **Status**: PRE-CHECK PASS (AWAITING DEPLOY)\n", encoding="utf-8")
+            (mr_dir / "03_verification_and_handover.md").write_text(
+                "- **Overall Verdict**: VERDICT: PRE-CHECK PASS — LOCAL VERIFIED; AWAITING PR MERGE & CI/CD DEPLOY\n"
+                "- [x] **AC 1**: PASS\n\n"
+                "## 5. QA & Stakeholder Handover Comment\n"
+                "### Option A: PR / Tech Lead Handoff Block\n"
+                "- **PR Title**: `[ASC-999] Test`\n",
+                encoding="utf-8",
+            )
+            (mr_dir / "evidence" / "changelog" / "qa_handover.md").write_text(
+                "Hi QA,\n\nReady once staging deploys.\n\n- Scenario 1: Checkout opt-in\n  - Link: https://staging.example.com/\n  - Step: Place guest order.\n  - Expected: Syncs to HubSpot.\n",
+                encoding="utf-8",
+            )
+            res_mr = subprocess.run([sys.executable, pt, "handover", str(mr_dir)], env=env, text=True, capture_output=True)
+            self.assertEqual(res_mr.returncode, 0, res_mr.stdout + res_mr.stderr)
+            self.assertFalse((mr_dir / "evidence" / "changelog" / "handover.md").exists())
+            self.assertTrue((mr_dir / "evidence" / "changelog" / "qa_handover.md").exists())
+
     def test_audit_task_health_brain_leak_and_machine_receipts(self):
         with tempfile.TemporaryDirectory(prefix="pt_test_brain_") as tmp:
             tdir = Path(tmp) / "DEMO-2"

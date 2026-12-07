@@ -8,15 +8,15 @@ This reference defines the specialized review checklists, subagent contracts, an
 
 | Profile | Characteristics | Model / Effort | Verification Floor | Review Gates Required |
 | :--- | :--- | :--- | :--- | :--- |
-| **`FAST`** | Bounded copy/text edits, minor CSS/styling tweak, documentation, links, zero behavior or contract change. | Efficient / Low | Basic (<= 1 screen docs) | No Subagent Review (`N/A`) |
-| **`BUILD`** | Standard feature, straightforward UI component, bug fix with known root cause/interfaces, or bounded theme/UI config & guarded layout wrapper edits. | General / Medium | Standard (focused blast radius, `batch_search` cross-task check) | Gate 1: `N/A` \| **Gate 2: Lightweight Adversarial Self-Audit** (full-file re-read + wrapper-default check + >=2 negative probes) |
-| **`DEEP`** | Multi-module logic, async race conditions, unfamiliar cross-module behavior, architectural refactor, performance bottleneck, or unexplained failure. | Strong / High | Full (`batch_search` collision scan, caller audit) | **Gate 1 (Structured Machine Self-Audit; Subagent on-demand)** + **Gate 2 (Structured Machine Self-Audit; Subagent on-demand)** + **Systematic Debugging** |
-| **`CRITICAL`** | Payment, Checkout, Cart pricing/discount calculation, Auth/RBAC, Order/Inventory mutations, Destructive DB Migration, sensitive data/secrets, or altering public API/security contracts. | Strong / High or XHigh | Strict (full blast radius and regression audit) | **Gate 1 (Mandatory Subagent Plan Review)** + **Gate 2 (Mandatory Subagent Code Review)** |
+| **`FAST`** | Bounded copy/text edits, minor CSS/styling tweak, documentation, links (including on Checkout/Cart/Payment UI), zero behavior, state, or contract change. | Efficient / Low | Basic (<= 1 screen docs) | No Subagent Review (`N/A`) |
+| **`BUILD`** | Standard bounded feature, UI/form fix, newsletter/CRM marketing opt-in, CRM contact sync (`accepts_marketing`), analytics/tracking, or swapping a known non-transactional helper/endpoint (even inside Checkout/Cart/Order-Confirmation UI when money calculations, payment transactions, AuthN/AuthZ, order/inventory state, and DB schema are untouched). | General / Medium | Standard (focused blast radius, `batch_search` cross-task check) | Gate 1: `N/A` \| **Gate 2: Lightweight Adversarial Self-Audit** (full-file re-read + wrapper-default check + >=2 negative probes) |
+| **`DEEP`** | Multi-module logic/state refactor, XHR/`fetch` wrappers, async race conditions, unfamiliar cross-module behavior, performance/leak bottleneck, shared base layout/config side-effects, or unexplained failure. | Strong / High | Full (`batch_search` collision scan, caller audit) | **Gate 1 (Structured Machine Self-Audit; Subagent on-demand)** + **Gate 2 (Structured Machine Self-Audit; Subagent on-demand)** + **Systematic Debugging** |
+| **`CRITICAL`** | **Mechanism-based only (never by folder/page name alone):** modifies logic for (1) **Money & Payment Execution** (price/tax/shipping/discount/total calculation, payment capture/refund/webhook signing or transaction state), (2) **AuthN/AuthZ & Security** (login/session/token minting, SSO, RBAC/IDOR checks, secrets handling, XSS/injection sinks — *NOT* passing existing shopper `email`/`phone` or preserving existing CSRF headers), (3) **Irreversible Transactional/Data Mutations** (order placement/status/refund, inventory transitions, ERP order/financial write sync, destructive/locking DB migrations — *NOT* marketing/newsletter preference flags), or (4) **Breaking Public API / External Contracts**. | Strong / High or XHigh | Strict (full blast radius and regression audit) | **Gate 1 (Mandatory Subagent Plan Review)** + **Gate 2 (Mandatory Subagent Code Review)** |
 | **`EPIC`** | Multi-repo, multi-domain, new DB tables + 3rd-party integration, ≥ 3 new screens, or ET > 40h. Satisfies ≥ 2/5 triggers. | Strong / XHigh | **Decomposition-first**: Mini Architecture Probe → Sub-task breakdown (each ≤ 24h, single-repo scope) → Each sub-task inherits own profile (`BUILD`/`DEEP`/`CRITICAL`) and runs its own Gate 1/Gate 2 per that profile. Parent `03` aggregates all sub-task verdicts via AND logic. | **Decomposition Gate (User Approval)** before sub-task scaffold. Per-sub-task gates per inherited profile. |
 
 ### Mid-Flight Profile Escalation Rule (CRITICAL GUARD)
 If at any point during investigation, coding, or testing, a task triaged as `FAST`, `BUILD`, or `DEEP` expands into:
-1. **Triggers**: (a) Touching checkout, cart pricing/discount, payment, auth/RBAC, order/inventory mutations, DB migrations, or sensitive data, (b) Altering public API contracts, shared schemas, or cross-module interfaces (`CRITICAL`), or (c) Shared layout/config edits introducing cross-page side-effects (`DEEP`).
+1. **Triggers**: (a) Modifying logic for money/pricing/discount calculation, payment execution/webhooks, AuthN/AuthZ/RBAC/secrets, transactional order/inventory state mutations, or destructive/locking DB migrations (`CRITICAL`), (b) Breaking public API contracts or shared cross-system schemas (`CRITICAL`), or (c) Shared layout/config, global `XHR`/`fetch` hooks, or multi-module state edits introducing cross-page side-effects (`DEEP`). *(Non-Trigger: UI visibility, copy, styling, newsletter/CRM marketing sync, pass-through email/CSRF preservation, or analytics edits inside Checkout/Cart/Payment pages stay `FAST`/`BUILD` unless they touch the logic above.)*
 2. **Mandatory Action**:
    - **IMMEDIATELY PAUSE CODING**: Preserve existing working diff as-is (do NOT revert work in progress; write zero additional code).
    - Escalate profile to `CRITICAL` (for trigger a/b) or `DEEP` (for trigger c).
@@ -28,7 +28,8 @@ If at any point during investigation, coding, or testing, a task triaged as `FAS
 
 ## 2. Gate 1: Plan Review (Before User Approval)
 
-- **`CRITICAL` tasks (or on explicit user request)**: Invoke independent Subagent (`Strict Tech Lead / Architect Reviewer`, `Model: inherit`) under **Strict No-Priming** (pass only `01_requirement.md`, `02_analysis_and_estimation.md`, and `tasks/CONSTRAINTS.md` — zero leading self-assurances). Proactively suggest `/boost` to the user to leverage DeepInvestigator to pressure-test assumptions and identify edge cases prior to code modification.
+- **`CRITICAL` tasks (or on explicit user request)**: Invoke independent Subagent (`Strict Tech Lead / Architect Reviewer`, `Model: inherit`) under **Strict No-Priming** (pass **`00_*_ticket.md` / original ticket ask & approved ET**, `01_requirement.md`, `02_analysis_and_estimation.md`, and `tasks/CONSTRAINTS.md` — zero leading self-assurances). Proactively suggest `/boost` to the user to leverage DeepInvestigator to pressure-test assumptions and identify edge cases prior to code modification.
+- **Scope-Creep Reject Mandate**: Gate 1 MUST verify that `02` stays strictly bounded to what `00_*_ticket.md` asks and proportional to the approved ET. If `02` proposes modifying unrelated neighboring flows/steps for pre-existing bugs outside the ticket ask, flag `NEEDS FIX: Unapproved Scope Creep` and instruct moving those items to `Out of Scope / Pre-Existing Defects (Protocol C)`. Do **not** demand fixes to untouched files unless a change in scope breaks their contract.
 - **`DEEP` tasks**: Execute **Structured Machine Self-Audit** against the 5-point mandate below, citing concrete machine checks in `02`.
 
 ### 5-Point Deep Plan Audit Mandate (Subagent & Self-Audit)
@@ -57,7 +58,7 @@ Before locking an implementation plan on complex, multi-repo, or stateful domain
 ### Output, Context Economy & No-Loop Re-Review Rule
 - Status cycle: `NOT RUN` → `IN PROGRESS` → `NEEDS FIX` → `PASS (Audited by Subagent — CRITICAL)` | `PASS (Self-Audited with Machine Trace — DEEP)` (or `BLOCKED — No Subagent Support`).
 - Every critique MUST cite **exact file path, line number, and failure scenario**.
-- **No-Loop Re-Review**: Read targeted line ranges (`<=150` lines) and use `batch_search` for sibling collisions. When Gate 1 returns `NEEDS FIX`, update `01`/`02` in one clean pass (`fast_apply_edits` or `write_file`) addressing every valid finding; do **not** re-invoke the Gate 1 subagent for wording/detail adjustments — re-invoke only if the core architecture changed or a Critical security/data-loss flaw required a full redesign.
+- **No-Loop Re-Review & Scope Filter**: Read targeted line ranges (`<=150` lines) and use `batch_search` for sibling collisions. When Gate 1 returns `NEEDS FIX`, Main Agent filters findings through `receiving-code-review` rigor: address every valid *in-scope* finding in `01`/`02` in one clean pass (`fast_apply_edits` or `write_file`), and log *out-of-scope / pre-existing* suggestions in `Protocol C` rather than expanding `Affected Files`. Do **not** re-invoke the Gate 1 subagent for wording/detail adjustments — re-invoke only if the core architecture changed or a Critical security/data-loss flaw required a full redesign.
 - For `CRITICAL` when subagents are unavailable: Record `BLOCKED — No Subagent Support` alongside the machine self-audit trace and pause for explicit user override approval.
 
 ---
@@ -83,10 +84,11 @@ Triggered once code implementation is complete on `<TASK_ID>`:
 
 ### Subagent Invocation & Working Tree Inspection (Strict No-Priming — CRITICAL)
 - **Role**: `Strict Code Reviewer / Auditor` (`Model: inherit`, read-only tools: `view_file`, `grep`, `run_command` read-only).
-- Provide ONLY `01_requirement.md`, verified contracts from `02` Sec 1, and the **complete working context**:
+- Provide ONLY `00_*_ticket.md` (original ticket ask), `01_requirement.md`, **Approved File Allowlist** & verified contracts from `02` Sec 1–2, and the **complete working context**:
   - `git status --porcelain` + `view_file` for all untracked files.
   - `git diff origin/<base_branch>` (or `git diff origin/<base_branch>...HEAD` + `git diff HEAD` if commits exist).
   - Machine outputs from `verification-loop`.
+  - **File Allowlist Lock**: Reviewer (and Debugger) subagents MUST NOT demand refactoring or bug-fixing in files outside the user-approved `02` allowlist unless the diff directly introduces a build/type/caller break there — if that happens, Main Agent pauses for explicit user approval before modifying extra files.
   - **Non-Interactive Tool Guard**: NEVER run bare `npx <pkg>` inside subagents or automated checks when `node_modules` may be absent (interactive `Ok to proceed?` prompts hang forever). Always use `npx --no-install <pkg>` or check `[ -x node_modules/.bin/<pkg> ]` first.
   - *Never pass the author's trial-and-error notes or self-justifications.*
 
@@ -104,6 +106,7 @@ Triggered once code implementation is complete on `<TASK_ID>`:
    - 🔴 **Critical (Hard Blocker)**: Logic bugs, data loss, security/auth flaws, crashes, or AC regressions -> blocks `PASS`.
    - 🟡 **Important (Quality Blocker)**: Missing null/edge guards, missing error handlers, architecture fragility -> blocks `PASS`.
    - 🟢 **Minor (Non-Blocking)**: Style/naming nitpicks, micro-optimizations -> recorded as suggestions; does NOT block `PASS`.
+   - ⚪ **Out-of-Scope / Pre-Existing (Non-Blocking — DO NOT FIX)**: Pre-existing bugs or improvements noticed in neighboring flows/files outside `00_*_ticket.md` and the `02` allowlist -> Main Agent logs under `Protocol C` (`03` Sec 1.4) and **never** treats them as `Important`/`Critical` blockers.
 2. **4-Field Finding Format (Anti-Vague Feedback)**: Every issue MUST specify:
    - `File:line` | `What's wrong` | `Why it matters` | `How to fix`.
 3. **Verdict**: `Ready to merge / verify: YES` (`PASS`) | `WITH FIXES` (`NEEDS FIX`) | `NO` (`NEEDS FIX`).

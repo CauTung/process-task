@@ -24,7 +24,7 @@ audit_rules:
         action: "TRIGGER_MID_FLIGHT_ESCALATION"
       - id: "SCP-02"
         rule: "Core & Shared File Mutation Boundary"
-        check: "Modifying layout/theme, checkout, core auth, or global database schemas requires explicit Gate 1 justification."
+        check: "Modifying layout/theme, money/payment/checkout-transaction logic, core auth, or global database schemas requires explicit Gate 1 justification."
         action: "MANDATORY_GATE_1_JUSTIFICATION"
 
   code_hygiene:

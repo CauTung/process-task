@@ -33,6 +33,8 @@ $$\text{Condition} \longrightarrow \text{Action} \longrightarrow \text{Observabl
 
 Tag technical safety invariants as `[Derived]`. Tag dev-suggested scope additions (e.g., retry UI) as `[Proposed]` (requires explicit user approval before implementation; never add retries to non-idempotent mutations/payments without verified idempotency).
 
+**Scope Containment Rule for `[Derived]` QA**: `[Derived]` criteria cover edge cases, failure guards, and regressions **strictly within the ticket's requested component/flow**. If investigation uncovers a pre-existing defect in a neighboring component or separate journey (e.g., an earlier checkout step when the ticket only targets order confirmation), log it under `Out of Scope / Pre-existing Defects (Protocol C)` — **never** pull it into `QA 1..N` or `In Scope` without explicit user approval.
+
 ### QA Heuristics (`QA-00`..`QA-06` in [`evaluation_criteria.yaml`](../resources/rubrics/evaluation_criteria.yaml) — select what applies; N/A requires 1-line reason tied to `task_types`)
 0. **Requirement Testability (`QA-00`, runs first)**: Confirm ACs are unambiguous, scope (in/out) is fixed, and assumptions are logged explicitly before coding/testing.
 1. **Functional & Input Boundaries (`QA-01`)**:
