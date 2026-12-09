@@ -22,6 +22,23 @@ scripts/
 
 ---
 
+## pt.py Task-Signal Flag Matrix
+
+| Task Signal in `00` / `01` / ACs | Required `pt.py` Flags |
+| :--- | :--- |
+| Responsive UI / carousel / sticky / drawer / PDP *(default)* | `check-ui` (Dual-Fresh `375px` + `1440px` + passive CLS + `broken_videos`; auto Live diff on errors) |
+| Pure CSS/copy tweak on 1 viewport (`FAST` only) | `check-ui --single-load` or `--viewport 375\|1440` (~5s) |
+| Toggle / hover / modal / keyboard / scroll | `check-ui --action`: `click:<sel>`, `hover:<sel>`, `press:Escape`, `scroll-y:<px>`, `type:<sel>=<v>`, `wait:<ms>` + `--expect-visible`/`--expect-hidden`/`--expect-text`/`--assert-scroll-preserved` |
+| AJAX / SPA / Empty-data / Live isolation | `check-ui --assert-no-reload` / `--expect-absent "<sel>"` |
+| Analytics / GA4 / `dataLayer` / Geometry | `check-ui --expect-event "<name[:count]>"` / `--order` / `--nowrap --count N` / `--single-line` |
+| Multi-step UX / Batch sweep (5–25 URLs) | `check-ui --flow evidence/.probes/ux_flow_<name>.js` / `--urls-file evidence/.probes/urls.txt` |
+| Design-Oracle parity / Boundary widths | `check-ui --oracle-url <U> --oracle-selectors "body,h1,.btn" --breakpoints 640,641,900,901,1100,1101` |
+| Perf / CWV / Leak / Bundle / Docker RAM | `check-perf --url <U> --compare-live [--mobile-throttle] [--block-third-party] [--leak-cycles 5]` / `--cmd "..." --baseline-cmd "..."` / `--bundle --docker-stats` |
+| REST / GraphQL / AuthZ / Race / GTM | `check-api <U> [--auth-matrix m.json] [--race-once 5] [--baseline-url <B>] [--probe-auth-guard] [--runs 20]` / `--gtm-live <L> --gtm-staging <S>` |
+| DB Migration / SQL / ORM / Query perf | `check-db [--explain "SELECT ..."] [--db-health] [--docker-service SVC]` |
+
+---
+
 ## Subdirectory Details
 
 ### 1. `syntax/` (Template & Markup Linters)

@@ -14,8 +14,19 @@ from pathlib import Path
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 
 
+def resolve_bash():
+    if os.name == "nt":
+        for root in (os.environ.get("ProgramFiles", ""), os.environ.get("ProgramFiles(x86)", "")):
+            if root:
+                for sub in (("Git", "bin", "bash.exe"), ("Git", "usr", "bin", "bash.exe")):
+                    cand = os.path.join(root, *sub)
+                    if os.path.isfile(cand):
+                        return cand
+    return shutil.which("bash") or "bash"
+
+
 def run_tool(cmd, cwd=None):
-    return subprocess.run(cmd, cwd=cwd, text=True, capture_output=True)
+    return subprocess.run(cmd, cwd=cwd, text=True, encoding="utf-8", errors="replace", capture_output=True)
 
 
 class TestProcessTaskSkill(unittest.TestCase):
@@ -37,7 +48,7 @@ class TestProcessTaskSkill(unittest.TestCase):
             for p in ("SKILL.md", "scripts/README.md", "resources/README.md")
         )
         ignored_prefixes = ("tests/",)
-        ignored_exact = {"SKILL.md", "README.md", "skill.json", ".gitignore", "scripts/README.md", "resources/README.md", "config/local.json"}
+        ignored_exact = {"SKILL.md", "README.md", "skill.json", ".gitignore", ".gitattributes", "scripts/README.md", "resources/README.md", "config/local.json"}
         for root, dirs, files in os.walk(SKILL_ROOT):
             dirs[:] = [d for d in dirs if d not in (".git", "__pycache__")]
             for fn in files:
@@ -53,20 +64,20 @@ class TestProcessTaskSkill(unittest.TestCase):
     def test_scaffold_standard_epic_and_et_only(self):
         with tempfile.TemporaryDirectory(prefix="pt_test_scaffold_") as tmp:
             script = str(SKILL_ROOT / "scripts" / "governance" / "scaffold_task.sh")
-            r_std = run_tool(["bash", script, f"{tmp}/STD-1"])
+            r_std = run_tool([resolve_bash(), script, f"{tmp}/STD-1"])
             self.assertEqual(r_std.returncode, 0, r_std.stderr)
             for fn in ("01_requirement.md", "02_analysis_and_estimation.md", "03_verification_and_handover.md"):
                 self.assertTrue((Path(tmp) / "STD-1" / fn).exists())
             self.assertTrue((Path(tmp) / "STD-1" / "evidence" / ".probes").is_dir())
             self.assertFalse((Path(tmp) / "STD-1" / "evidence" / "attempts").exists())
 
-            r_et = run_tool(["bash", script, f"{tmp}/ET-1", "--et-only"])
+            r_et = run_tool([resolve_bash(), script, f"{tmp}/ET-1", "--et-only"])
             self.assertEqual(r_et.returncode, 0, r_et.stderr)
             self.assertTrue((Path(tmp) / "ET-1" / "01_requirement.md").exists())
             self.assertTrue((Path(tmp) / "ET-1" / "02_analysis_and_estimation.md").exists())
             self.assertFalse((Path(tmp) / "ET-1" / "03_verification_and_handover.md").exists())
 
-            r_epic = run_tool(["bash", script, f"{tmp}/EPIC-1", "--epic"])
+            r_epic = run_tool([resolve_bash(), script, f"{tmp}/EPIC-1", "--epic"])
             self.assertEqual(r_epic.returncode, 0, r_epic.stderr)
             self.assertTrue((Path(tmp) / "EPIC-1" / "subtasks").is_dir())
 
@@ -895,11 +906,11 @@ class TestProcessTaskSkill(unittest.TestCase):
             (repo / ".browser").mkdir()
             (repo / ".browser" / "state.json").write_text("{}", encoding="utf-8")
             # Only .browser/ untracked -> clean exit 0 (branch switch needed, not dirty error)
-            r_clean = run_tool(["bash", preflight, "TASK-2", "main"], cwd=str(repo))
+            r_clean = run_tool([resolve_bash(), preflight, "TASK-2", "main"], cwd=str(repo))
             self.assertEqual(r_clean.returncode, 0, r_clean.stdout + r_clean.stderr)
             # Dirty tracked file on main while targeting TASK-2 -> exit 2 + git worktree tip
             (repo / "a.txt").write_text("v2\n", encoding="utf-8")
-            r_dirty = run_tool(["bash", preflight, "TASK-2", "main"], cwd=str(repo))
+            r_dirty = run_tool([resolve_bash(), preflight, "TASK-2", "main"], cwd=str(repo))
             self.assertEqual(r_dirty.returncode, 2)
             self.assertIn("git worktree add", r_dirty.stderr)
 
@@ -961,6 +972,112 @@ class TestProcessTaskSkill(unittest.TestCase):
             res_nc = run_tool([sys.executable, health, str(t_nc), "--json"])
             self.assertEqual(res_nc.returncode, 0, res_nc.stdout)
             self.assertEqual(json.loads(res_nc.stdout)["readiness"], "READY_FOR_HANDOVER")
+
+    def test_check_ui_bundle_eval_syntax_identity_setting_and_pt_stats(self):
+        # 1. Verify embedded evaluateDomAudit template string in check_ui_bundle.js parses with zero SyntaxError
+        bundle_src = (SKILL_ROOT / "scripts" / "visual" / "check_ui_bundle.js").read_text(encoding="utf-8")
+        js_parse_check = (
+            f"const src = {json.dumps(bundle_src)};"
+            "const m = src.match(/async function evaluateDomAudit[\\s\\S]*?expression:\\s*`([\\s\\S]*?)`,\\s*returnByValue/);"
+            "if (!m) { console.error('evaluateDomAudit template not found'); process.exit(2); }"
+            "const rendered = m[1].replace(/\\$\\{[^}]+\\}/g, 'null');"
+            "new Function(rendered);"
+            "console.log('EVAL_SYNTAX_OK');"
+        )
+        res_js = run_tool(["node", "-e", js_parse_check])
+        self.assertEqual(res_js.returncode, 0, res_js.stdout + res_js.stderr)
+        self.assertIn("EVAL_SYNTAX_OK", res_js.stdout)
+
+        # 2. Verify configurable forbidden_identity_terms in lint_handover.py & audit_blast_radius.py
+        linter = str(SKILL_ROOT / "scripts" / "governance" / "lint_handover.py")
+        blast = str(SKILL_ROOT / "scripts" / "security" / "audit_blast_radius.py")
+        pt = str(SKILL_ROOT / "scripts" / "pt.py")
+        with tempfile.TemporaryDirectory(prefix="pt_test_ident_") as tmp:
+            ho = Path(tmp) / "qa_handover.md"
+            ho.write_text("Hi @QA,\n- Scenario 1: Sign up with acme.test1@example.com on https://example.com/checkout.\n", encoding="utf-8")
+            # Blocked when configured via PT_FORBIDDEN_IDENTITY_TERMS
+            r_blk = subprocess.run([sys.executable, linter, str(ho)], env={**os.environ, "PT_FORBIDDEN_IDENTITY_TERMS": "acme,acmecorp"}, text=True, capture_output=True)
+            self.assertNotEqual(r_blk.returncode, 0)
+            self.assertIn("FORBIDDEN_IDENTITY_LEAK", r_blk.stdout)
+            # Clean when configured for a different company
+            r_ok = subprocess.run([sys.executable, linter, str(ho)], env={**os.environ, "PT_FORBIDDEN_IDENTITY_TERMS": "otherco"}, text=True, capture_output=True)
+            self.assertEqual(r_ok.returncode, 0, r_ok.stdout)
+
+            # Blast radius catches forbidden identity added in git diff
+            repo = Path(tmp) / "proj"
+            repo.mkdir()
+            run_tool(["git", "init", "-b", "main"], cwd=str(repo))
+            run_tool(["git", "config", "user.email", "qa@example.com"], cwd=str(repo))
+            run_tool(["git", "config", "user.name", "QA"], cwd=str(repo))
+            (repo / "app.js").write_text("export const x = 1;\n", encoding="utf-8")
+            run_tool(["git", "add", "."], cwd=str(repo))
+            run_tool(["git", "commit", "-q", "-m", "init"], cwd=str(repo))
+            (repo / "app.js").write_text("export const testEmail = 'acme.qa@example.com';\n", encoding="utf-8")
+            tdir = repo / "tasks" / "STAT-1"
+            tdir.mkdir(parents=True)
+            (tdir / "01_requirement.md").write_text("- **Status**: COMPLETED\n", encoding="utf-8")
+            (tdir / "02_analysis_and_estimation.md").write_text(
+                "- **Execution Profile**: BUILD\n- **Dev ET**: 2.0h\n\n## 2. Expected File Changes\n- `app.js`\n",
+                encoding="utf-8",
+            )
+            r_br = subprocess.run([sys.executable, blast, str(tdir), str(repo)], env={**os.environ, "PT_FORBIDDEN_IDENTITY_TERMS": "acme"}, text=True, capture_output=True)
+            self.assertNotEqual(r_br.returncode, 0)
+            self.assertIn("FORBIDDEN_IDENTITY_LEAK", r_br.stdout)
+
+            # 3. Verify pt.py stats returns structured JSON metrics
+            r_st = subprocess.run([sys.executable, pt, "stats", "--repo", str(repo), "--days", "7", "--brain-dir", str(tmp), "--json"], text=True, capture_output=True)
+            self.assertEqual(r_st.returncode, 0, r_st.stdout + r_st.stderr)
+            sdata = json.loads(r_st.stdout)
+            self.assertEqual(sdata["count"], 1)
+            self.assertEqual(sdata["tasks"][0]["task"], "STAT-1")
+            self.assertEqual(sdata["tasks"][0]["et_hr"], 2.0)
+
+    def test_skill_json_tools_in_sync_and_cross_platform_guards(self):
+        sj = json.loads((SKILL_ROOT / "skill.json").read_text(encoding="utf-8"))
+        for _, rel_dir in sj["structure"]["directories"].items():
+            self.assertTrue((SKILL_ROOT / rel_dir).is_dir(), f"Missing skill.json directory: {rel_dir}")
+
+        declared = {t["entrypoint"] for t in sj["tools"]}
+        for ep in declared:
+            self.assertTrue((SKILL_ROOT / ep).is_file(), f"Missing skill.json tool entrypoint: {ep}")
+
+        actual_scripts = set()
+        for root, dirs, files in os.walk(SKILL_ROOT / "scripts"):
+            dirs[:] = [d for d in dirs if d != "__pycache__"]
+            for fn in files:
+                if fn.endswith((".py", ".sh", ".js")) and not fn.startswith("_"):
+                    actual_scripts.add(Path(root, fn).relative_to(SKILL_ROOT).as_posix())
+        self.assertEqual(declared, actual_scripts, f"skill.json tools drift: missing={actual_scripts - declared}, extra={declared - actual_scripts}")
+
+        # Cross-platform handover path guard catches Windows drive paths as well as POSIX paths
+        linter = str(SKILL_ROOT / "scripts" / "governance" / "lint_handover.py")
+        with tempfile.TemporaryDirectory(prefix="pt_test_winpath_") as tmp:
+            for win_path in (r"C:\Users\dev\shot.png", "D:/Projects/app/src.ts"):
+                ho = Path(tmp) / "qa_handover.md"
+                ho.write_text(f"Hi @QA,\n- Check {win_path} on https://example.com\n", encoding="utf-8")
+                res = run_tool([sys.executable, linter, str(ho)])
+                self.assertNotEqual(res.returncode, 0, f"Windows local path was not blocked: {win_path}")
+                self.assertIn("NO_LOCAL_EVIDENCE_PATHS", res.stdout)
+
+        # _cdp_helper.js parses cleanly and supports win32 & darwin Chrome resolution
+        cdp_helper = SKILL_ROOT / "scripts" / "visual" / "_cdp_helper.js"
+        res_node = run_tool(["node", "--check", str(cdp_helper)])
+        self.assertEqual(res_node.returncode, 0, res_node.stderr)
+        cdp_src = cdp_helper.read_text(encoding="utf-8")
+        self.assertIn("process.platform === 'win32'", cdp_src)
+        self.assertIn("process.platform === 'darwin'", cdp_src)
+
+        # pt.py has zero unclosed top-level open(...) reads
+        pt_src = (SKILL_ROOT / "scripts" / "pt.py").read_text(encoding="utf-8")
+        unclosed = [line.strip() for line in pt_src.splitlines() if "open(" in line and "with open(" not in line and "def " not in line]
+        self.assertEqual(unclosed, [], f"Found unclosed open() calls in pt.py: {unclosed}")
+
+        # .gitattributes enforces LF on *.sh and all shell scripts currently have zero CRLF bytes
+        gitattr = (SKILL_ROOT / ".gitattributes").read_text(encoding="utf-8")
+        self.assertIn("*.sh text eol=lf", gitattr)
+        for sh_file in (SKILL_ROOT / "scripts").rglob("*.sh"):
+            raw_bytes = sh_file.read_bytes()
+            self.assertNotIn(b"\r\n", raw_bytes, f"CRLF detected in shell script: {sh_file}")
 
 
 if __name__ == "__main__":

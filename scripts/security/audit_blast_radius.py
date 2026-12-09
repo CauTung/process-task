@@ -15,7 +15,27 @@ import subprocess
 import sys
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+SKILL_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, "../.."))
 DEFAULT_RULES_PATH = os.path.join(SCRIPT_DIR, "../../config/security_rules.json")
+
+
+def load_forbidden_identity_terms():
+    env_val = os.environ.get("PT_FORBIDDEN_IDENTITY_TERMS")
+    if env_val is not None:
+        return [t.strip() for t in env_val.split(",") if t.strip()]
+    for cand in (
+        os.path.join(SKILL_ROOT, "config", "local.json"),
+        os.path.expanduser("~/.config/process-task/local.json"),
+    ):
+        if os.path.isfile(cand):
+            try:
+                data = json.loads(open(cand, encoding="utf-8").read())
+                terms = data.get("forbidden_identity_terms") or []
+                if isinstance(terms, list):
+                    return [str(t).strip() for t in terms if str(t).strip()]
+            except Exception:
+                pass
+    return []
 
 
 def load_rules(repo_dir):
@@ -252,6 +272,11 @@ def scan_secrets(diff_text, rules):
     violations = []
     whitelist_regexes = [re.compile(p) for p in rules.get("whitelist_patterns", [])]
     secret_patterns = rules.get("secret_patterns", [])
+    identity_terms = load_forbidden_identity_terms()
+    identity_regexes = [
+        (term, re.compile(r"(?<![A-Za-z0-9])" + re.escape(term) + r"(?=[._+\-@0-9]|[^A-Za-z]|$)", re.IGNORECASE))
+        for term in identity_terms
+    ]
 
     current_file = "unknown"
     line_number = 0
@@ -297,6 +322,18 @@ def scan_secrets(diff_text, rules):
                     "line": line_number,
                     "description": f"Potential {sp['name']} detected",
                     "snippet": redacted_snippet
+                })
+                break
+
+        for term, ipat in identity_regexes:
+            if ipat.search(line_content):
+                violations.append({
+                    "type": "FORBIDDEN_IDENTITY_LEAK",
+                    "severity": "HIGH",
+                    "file": current_file,
+                    "line": line_number,
+                    "description": f"Forbidden internal identity term `{term}` added in diff (configured in `forbidden_identity_terms`). Use neutral identifiers.",
+                    "snippet": line_content[:120]
                 })
                 break
 

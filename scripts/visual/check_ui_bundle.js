@@ -265,7 +265,7 @@ async function evaluateDomAudit(send, opts, thresholds) {
       }
 
       const allImages = Array.from(scopeRoot.querySelectorAll('img'));
-      const trackingPixelRe = /(?:bat\.bing\.net|facebook\.com\/tr|doubleclick\.net|googleadservices\.com|ct\.pinterest\.com|analytics\.tiktok\.com|px\.ads\.linkedin\.com)/i;
+      const trackingPixelRe = /(?:bat\\.bing\\.net|facebook\\.com\\/tr|doubleclick\\.net|googleadservices\\.com|ct\\.pinterest\\.com|analytics\\.tiktok\\.com|px\\.ads\\.linkedin\\.com)/i;
       const brokenImages = allImages
         .filter(img => {
           if (!img.src || img.src.startsWith('data:') || !img.complete || img.naturalWidth !== 0) return false;

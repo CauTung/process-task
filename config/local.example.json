@@ -1,4 +1,6 @@
 {
   "workspaces_roots": [],
-  "archive_dir": "~/.gemini/task-archive"
+  "archive_dir": "~/.gemini/task-archive",
+  "brain_dir": "~/.gemini/antigravity/brain",
+  "forbidden_identity_terms": []
 }

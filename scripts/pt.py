@@ -27,6 +27,40 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 SKILL_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, ".."))
 
 
+def _read_text(path, errors=None, limit=None):
+    kwargs = {"encoding": "utf-8"}
+    if errors is not None:
+        kwargs["errors"] = errors
+    with open(path, "r", **kwargs) as f:
+        return f.read() if limit is None else f.read(limit)
+
+
+def resolve_bash():
+    """Return a cross-platform bash path, preferring Git Bash on Windows over WSL bash.exe."""
+    override = os.environ.get("PT_BASH_BIN", "").strip()
+    if override and os.path.exists(override):
+        return override
+    if os.name == "nt":
+        candidates = []
+        for env_key in ("ProgramFiles", "ProgramFiles(x86)"):
+            root = os.environ.get(env_key, "")
+            if root:
+                candidates.extend([
+                    os.path.join(root, "Git", "bin", "bash.exe"),
+                    os.path.join(root, "Git", "usr", "bin", "bash.exe"),
+                ])
+        local_app = os.environ.get("LocalAppData", "")
+        if local_app:
+            candidates.extend([
+                os.path.join(local_app, "Programs", "Git", "bin", "bash.exe"),
+                os.path.join(local_app, "Programs", "Git", "usr", "bin", "bash.exe"),
+            ])
+        for cand in candidates:
+            if os.path.isfile(cand):
+                return cand
+    return shutil.which("bash") or "bash"
+
+
 def load_local_config():
     """Load optional machine-local overrides (gitignored config/local.json or ~/.config/process-task/local.json)."""
     for cand in (
@@ -35,7 +69,7 @@ def load_local_config():
     ):
         if os.path.isfile(cand):
             try:
-                data = json.loads(open(cand, encoding="utf-8").read())
+                data = json.loads(_read_text(cand))
                 if isinstance(data, dict):
                     return data
             except Exception:
@@ -73,7 +107,7 @@ def script_path(*parts):
 
 
 def resolve_task_dir(target, repo_hint=None, allow_create=False):
-    raw = target.rstrip("/")
+    raw = target.rstrip("/\\")
     if os.path.isdir(raw):
         return os.path.abspath(raw)
 
@@ -100,7 +134,7 @@ def resolve_task_dir(target, repo_hint=None, allow_create=False):
         # ClickUp ID resolution in 00_clickup_ticket.md or raw_data*.json
         for ticket in glob.glob(os.path.join(r, "tasks", "*", "00_clickup_ticket.md")):
             try:
-                txt = open(ticket, encoding="utf-8", errors="ignore").read()
+                txt = _read_text(ticket, errors="ignore")
                 if raw in txt:
                     return os.path.abspath(os.path.dirname(ticket))
             except Exception:
@@ -175,7 +209,7 @@ def resolve_repo_dirs(task_dir, explicit_repo=None):
         fp = os.path.join(task_dir, fn)
         if os.path.isfile(fp):
             try:
-                doc_text += open(fp, encoding="utf-8", errors="ignore").read() + "\n"
+                doc_text += _read_text(fp, errors="ignore") + "\n"
             except Exception:
                 pass
     for sr in subrepos:
@@ -188,8 +222,19 @@ def resolve_repo_dirs(task_dir, explicit_repo=None):
     return [base_root]
 
 
-def run_cmd(cmd, cwd=None, check=False):
-    return subprocess.run(cmd, cwd=cwd, text=True, capture_output=True, check=check)
+def run_cmd(cmd, cwd=None, check=False, env=None):
+    subprocess_env = dict(os.environ if env is None else env)
+    subprocess_env.setdefault("PYTHON_BIN", sys.executable)
+    return subprocess.run(
+        cmd,
+        cwd=cwd,
+        env=subprocess_env,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        capture_output=True,
+        check=check,
+    )
 
 
 def get_archive_dir(repo_dir, task_dir):
@@ -242,7 +287,42 @@ def mirror_task_to_archive(task_dir, repo_dir):
         return None
 
 
+def migrate_legacy_probes_dir(task_dir):
+    """Temporary migration: move legacy evidence/probes/* into evidence/.probes/ and remove evidence/probes/."""
+    legacy_dir = os.path.join(task_dir, "evidence", "probes")
+    if not os.path.isdir(legacy_dir):
+        return 0
+    target_dir = os.path.join(task_dir, "evidence", ".probes")
+    moved = 0
+    try:
+        os.makedirs(target_dir, exist_ok=True)
+        for root, _, files in os.walk(legacy_dir):
+            rel_root = os.path.relpath(root, legacy_dir)
+            dst_sub = target_dir if rel_root == "." else os.path.join(target_dir, rel_root)
+            os.makedirs(dst_sub, exist_ok=True)
+            for fn in files:
+                src_f = os.path.join(root, fn)
+                dst_f = os.path.join(dst_sub, fn)
+                if not os.path.exists(dst_f):
+                    shutil.move(src_f, dst_f)
+                    moved += 1
+                else:
+                    try:
+                        if os.path.getmtime(src_f) > os.path.getmtime(dst_f):
+                            shutil.move(src_f, dst_f)
+                            moved += 1
+                        else:
+                            os.remove(src_f)
+                    except OSError:
+                        pass
+        shutil.rmtree(legacy_dir, ignore_errors=True)
+    except Exception:
+        pass
+    return moved
+
+
 def get_probes_dir(task_dir):
+    migrate_legacy_probes_dir(task_dir)
     return os.path.join(task_dir, "evidence", ".probes")
 
 
@@ -271,7 +351,7 @@ def ensure_workspace_search_hygiene(repo_dir):
         return None
     try:
         os.makedirs(os.path.dirname(target), exist_ok=True)
-        existing = open(target, "r", encoding="utf-8", errors="ignore").read() if os.path.exists(target) else ""
+        existing = _read_text(target, errors="ignore") if os.path.exists(target) else ""
         lines = {l.strip() for l in existing.splitlines()}
         missing = [p for p in patterns if p not in lines]
         if missing:
@@ -356,6 +436,7 @@ def scan_workspace_repos_drift(workspace_root):
 def cmd_init(args):
     task_dir = resolve_task_dir(args.task, repo_hint=args.repo, allow_create=True)
     repo_dir = infer_repo_dir(task_dir, args.repo)
+    migrate_legacy_probes_dir(task_dir)
 
     # Check if an archive exists before scaffolding an empty/missing task dir
     archive_dir = get_archive_dir(repo_dir, task_dir)
@@ -369,7 +450,7 @@ def cmd_init(args):
         and any(os.path.isfile(os.path.join(archive_dir, f)) for f in ("01_requirement.md", "02_analysis_and_estimation.md", "03_verification_and_handover.md"))
     )
 
-    scaffold_cmd = ["bash", script_path("governance", "scaffold_task.sh"), task_dir]
+    scaffold_cmd = [resolve_bash(), script_path("governance", "scaffold_task.sh"), task_dir]
     if args.epic:
         scaffold_cmd.append("--epic")
     if args.et_only:
@@ -390,7 +471,7 @@ def cmd_init(args):
     pending_items = []
     if os.path.exists(ledger_path):
         try:
-            ledger = json.loads(open(ledger_path, encoding="utf-8").read())
+            ledger = json.loads(_read_text(ledger_path))
             pending_items = [i for i in ledger.get("items", []) if i.get("status") == "pending"]
         except Exception:
             pass
@@ -440,7 +521,7 @@ def cmd_init(args):
             if sub:
                 print(f"Subprojects   : {', '.join(sorted(sub.keys()))}")
         if archive_available:
-            print(f"[Archive Notice] Backup found at {archive_dir}. Run `python3 scripts/pt.py restore {args.task} --repo {repo_dir} --force` to recover prior docs/evidence.")
+            print(f"[Archive Notice] Backup found at {archive_dir}. Run `\"{sys.executable}\" \"{script_path('pt.py')}\" restore {args.task} --repo {repo_dir} --force` to recover prior docs/evidence.")
         ws_drift = scan_workspace_repos_drift(repo_dir)
         if ws_drift:
             print("Multi-Repo Drift Map:")
@@ -478,12 +559,12 @@ def cmd_check_local(args):
         blast_name = f"blast_radius_receipt_{repo_name}.json" if multi else "blast_radius_receipt.json"
         blast_out = os.path.join(get_probes_dir(task_dir), blast_name)
 
-        t1_cmd = ["bash", script_path("runners", "verify_tier1.sh"), repo_dir]
+        t1_cmd = [resolve_bash(), script_path("runners", "verify_tier1.sh"), repo_dir]
         if getattr(args, "docker_service", None):
             t1_cmd += ["--docker-service", args.docker_service]
         t1 = run_cmd(t1_cmd, cwd=repo_dir)
         br = run_cmd([sys.executable, script_path("security", "audit_blast_radius.py"), task_dir, repo_dir, "--output", blast_out], cwd=repo_dir)
-        fp = run_cmd(["bash", script_path("git", "diff_fingerprint.sh"), repo_dir], cwd=repo_dir)
+        fp = run_cmd([resolve_bash(), script_path("git", "diff_fingerprint.sh"), repo_dir], cwd=repo_dir)
 
         if multi or repo_dir != infer_repo_dir(task_dir, args.repo):
             print(f"\n[Target Repo {idx + 1}/{len(repo_dirs)}: {repo_dir}]")
@@ -544,10 +625,11 @@ def cmd_check_ui(args):
     resolved_urls_file = resolve_task_or_repo_file(args.urls_file, task_dir, repo_dir) if args.urls_file else None
     raw_urls = ([args.url] if args.url else []) + list(args.url_list or [])
     if resolved_urls_file and os.path.isfile(resolved_urls_file):
-        for line in open(resolved_urls_file, encoding="utf-8", errors="ignore"):
-            clean = line.strip()
-            if clean and not clean.startswith("#") and clean not in raw_urls:
-                raw_urls.append(clean)
+        with open(resolved_urls_file, "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                clean = line.strip()
+                if clean and not clean.startswith("#") and clean not in raw_urls:
+                    raw_urls.append(clean)
     if not raw_urls:
         print("Error: Provide a target <URL>, repeatable --url, or --urls-file.", file=sys.stderr)
         return 1
@@ -703,7 +785,7 @@ def is_mr_project_task(task_dir, repo_dir=None):
         fp = os.path.join(task_dir, fn)
         if os.path.isfile(fp):
             try:
-                low = open(fp, encoding="utf-8", errors="ignore").read(32768).lower()
+                low = _read_text(fp, errors="ignore", limit=32768).lower()
                 if any(m in low for m in ticket_markers):
                     return True
             except Exception:
@@ -720,7 +802,7 @@ def is_mr_project_task(task_dir, repo_dir=None):
             fp = os.path.join(root, doc)
             if os.path.isfile(fp):
                 try:
-                    low = open(fp, encoding="utf-8", errors="ignore").read(32768).lower()
+                    low = _read_text(fp, errors="ignore", limit=32768).lower()
                     if any(m in low for m in ws_markers):
                         return True
                 except Exception:
@@ -732,7 +814,7 @@ def extract_handover_block(task_dir, is_mr=False):
     p03 = os.path.join(task_dir, "03_verification_and_handover.md")
     if not os.path.exists(p03):
         return None, None
-    content = open(p03, encoding="utf-8").read()
+    content = _read_text(p03)
     sec5_m = re.search(r"##\s*5\.\s*[^\n]*Handover[^\n]*\n(.*?)(?=\n##\s*6\.|\Z)", content, re.DOTALL | re.IGNORECASE)
     if not sec5_m:
         return None, None
@@ -755,6 +837,9 @@ def cmd_handover(args):
         return 1
 
     repo_dir = infer_repo_dir(task_dir, args.repo)
+    migrated = migrate_legacy_probes_dir(task_dir)
+    if migrated:
+        print(f"[Hygiene] Migrated {migrated} legacy file(s) from evidence/probes/ to evidence/.probes/")
     pruned = prune_workspace_attempts(task_dir, repo_dir)
     if pruned:
         print(f"[Hygiene] Archived & removed {pruned} legacy checkpoint file(s) from workspace evidence/attempts/")
@@ -1040,6 +1125,142 @@ def cmd_check_db(args):
     return res.returncode
 
 
+def cmd_stats(args):
+    """Zero-token ROI telemetry: measures docs size, transcript KB/hr ET, subagents, and QA feedback across recent tasks."""
+    import time as _time
+    cutoff = _time.time() - (max(1, args.days) * 86400)
+    brain_dir = os.path.expanduser(
+        args.brain_dir or os.environ.get("PT_BRAIN_DIR") or _LOCAL_CFG.get("brain_dir") or "~/.gemini/antigravity/brain"
+    )
+
+    # Index recent brain transcripts by primary owned Task ID (exclude multi-task meta/audit chats)
+    tx_by_task = {}
+    if os.path.isdir(brain_dir):
+        for tf in glob.glob(os.path.join(brain_dir, "*", ".system_generated", "logs", "transcript.jsonl")):
+            try:
+                st = os.stat(tf)
+                if st.st_mtime < cutoff:
+                    continue
+                raw = _read_text(tf, errors="ignore")
+                # Match actual task workspace paths (tasks/<TID>/) so casual mentions don't cross-contaminate
+                path_hits = re.findall(r"tasks/([A-Za-z0-9][A-Za-z0-9_\-]{2,32})/", raw)
+                counts = {}
+                for tid in path_hits:
+                    if tid in ("CONSTRAINTS.md", "subtasks"):
+                        continue
+                    counts[tid] = counts.get(tid, 0) + 1
+                # A real task session strongly concentrates on 1-2 task paths (>35% share);
+                # meta/audit chats spread mentions across many tasks evenly -> skip them.
+                if not counts:
+                    continue
+                total_hits = sum(counts.values())
+                top_cnt = max(counts.values())
+                if len(counts) >= 6 and (top_cnt / max(1, total_hits)) < 0.35:
+                    continue
+                kb = round(st.st_size / 1024.0, 1)
+                subs = len(re.findall(r'"invoke_subagent"', raw))
+                owners = [tid for tid, c in counts.items() if c >= max(3, top_cnt * 0.4)]
+                if not owners:
+                    continue
+                share = len(owners)
+                for tid in owners:
+                    cur = tx_by_task.setdefault(tid, {"kb": 0.0, "sessions": 0, "subagents": 0})
+                    cur["kb"] = round(cur["kb"] + (kb / share), 1)
+                    cur["sessions"] += 1
+                    cur["subagents"] += subs
+            except Exception:
+                pass
+
+    # Discover task folders
+    search_bases = []
+    if args.repo:
+        search_bases.append(os.path.abspath(args.repo))
+    else:
+        for ws in get_workspaces_roots():
+            for proj in sorted(glob.glob(os.path.join(ws, "*"))):
+                if os.path.isdir(os.path.join(proj, "tasks")):
+                    search_bases.append(proj)
+        if os.path.isdir(os.path.join(os.getcwd(), "tasks")) and os.getcwd() not in search_bases:
+            search_bases.append(os.getcwd())
+
+    rows = []
+    for proj_dir in search_bases:
+        troot = os.path.join(proj_dir, "tasks")
+        if not os.path.isdir(troot):
+            continue
+        for entry in sorted(os.listdir(troot)):
+            tdir = os.path.join(troot, entry)
+            if not os.path.isdir(tdir):
+                continue
+            doc_paths = [os.path.join(tdir, f) for f in ("01_requirement.md", "02_analysis_and_estimation.md", "03_verification_and_handover.md") if os.path.isfile(os.path.join(tdir, f))]
+            if not doc_paths:
+                continue
+            latest_m = max(os.path.getmtime(p) for p in doc_paths)
+            if latest_m < cutoff:
+                continue
+            docs_kb = round(sum(os.path.getsize(p) for p in doc_paths) / 1024.0, 1)
+
+            profile = "?"
+            et_hr = None
+            p02 = os.path.join(tdir, "02_analysis_and_estimation.md")
+            if os.path.isfile(p02):
+                txt02 = _read_text(p02, errors="ignore")
+                mp = re.search(r"Execution Profile\*\*\s*:\s*([A-Z/\- ]+)", txt02)
+                if mp:
+                    profile = mp.group(1).strip().split()[0]
+                me = re.search(r"(?:Independent Engineering Estimate \(ET\)|Dev ET)\*\*\s*:\s*(?:Dev:\s*)?([0-9]+(?:\.[0-9]+)?)\s*h", txt02, re.IGNORECASE)
+                if me:
+                    et_hr = float(me.group(1))
+
+            reopen_defects = 0
+            fl = os.path.join(tdir, "evidence", "sync", "feedback_ledger.json")
+            if os.path.isfile(fl):
+                try:
+                    fd = json.loads(_read_text(fl, errors="ignore"))
+                    items = fd.get("items", fd) if isinstance(fd, dict) else fd
+                    if isinstance(items, list):
+                        reopen_defects = sum(1 for it in items if isinstance(it, dict) and "defect" in str(it.get("bucket", "")).lower())
+                except Exception:
+                    pass
+
+            tx = tx_by_task.get(entry) or {"kb": 0.0, "sessions": 0, "subagents": 0}
+            kb_per_hr = round(tx["kb"] / et_hr, 1) if (et_hr and et_hr > 0 and tx["kb"] > 0) else None
+            rows.append({
+                "project": os.path.basename(proj_dir),
+                "task": entry,
+                "profile": profile,
+                "et_hr": et_hr,
+                "docs_kb": docs_kb,
+                "transcript_kb": tx["kb"],
+                "kb_per_et_hr": kb_per_hr,
+                "subagents": tx["subagents"],
+                "reopen_defects": reopen_defects,
+                "mtime": latest_m,
+            })
+
+    rows.sort(key=lambda r: r["mtime"], reverse=True)
+    n = len(rows)
+    avg_docs = round(sum(r["docs_kb"] for r in rows) / n, 1) if n else 0.0
+    tx_rows = [r for r in rows if r["transcript_kb"] > 0]
+    avg_tx = round(sum(r["transcript_kb"] for r in tx_rows) / len(tx_rows), 1) if tx_rows else 0.0
+    ftr_pct = round(sum(1 for r in rows if r["reopen_defects"] == 0) * 100.0 / n, 1) if n else 0.0
+
+    if args.json:
+        print(json.dumps({"days": args.days, "count": n, "avg_docs_kb": avg_docs, "avg_transcript_kb": avg_tx, "first_time_right_pct": ftr_pct, "tasks": rows}, indent=2))
+        return 0
+
+    print(f"=== PROCESS-TASK ROI STATS (last {args.days}d | {n} task(s)) ===")
+    print(f"Summary: avg_docs={avg_docs}KB | avg_transcript={avg_tx}KB | first_time_right={ftr_pct}%\n")
+    print(f"{'Task':<26} {'Profile':<9} {'ET(h)':>5} {'DocsKB':>7} {'TxKB':>8} {'KB/hr':>7} {'Sub':>3} {'Reopen':>6}")
+    print("-" * 78)
+    for r in rows[:30]:
+        label = f"{r['project'][:11]}/{r['task']}"[:26]
+        et_s = f"{r['et_hr']:.1f}" if r["et_hr"] is not None else "-"
+        kph_s = f"{r['kb_per_et_hr']:.0f}" if r["kb_per_et_hr"] is not None else "-"
+        print(f"{label:<26} {r['profile']:<9} {et_s:>5} {r['docs_kb']:>7.1f} {r['transcript_kb']:>8.1f} {kph_s:>7} {r['subagents']:>3} {r['reopen_defects']:>6}")
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description="Unified CLI Orchestrator for process-task")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1187,6 +1408,12 @@ def main():
     p_rs.add_argument("--repo", help="Target repository directory")
     p_rs.add_argument("--force", action="store_true", help="Overwrite existing files in target task directory")
 
+    p_st = sub.add_parser("stats", help="Measure docs size, transcript KB/hr ET, subagents, and QA reopen rate (zero LLM tokens)")
+    p_st.add_argument("--days", type=int, default=14, help="Lookback window in days (default: 14)")
+    p_st.add_argument("--repo", help="Optional single project/workspace directory")
+    p_st.add_argument("--brain-dir", help="Optional brain directory override for transcript matching")
+    p_st.add_argument("--json", action="store_true", help="Output JSON")
+
     args = parser.parse_args()
     handlers = {
         "init": cmd_init,
@@ -1197,6 +1424,7 @@ def main():
         "check-db": cmd_check_db,
         "handover": cmd_handover,
         "restore": cmd_restore,
+        "stats": cmd_stats,
     }
     sys.exit(handlers[args.command](args))
 

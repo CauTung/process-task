@@ -23,6 +23,7 @@ SKILL_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 TEMPLATE_LINTER="$SKILL_ROOT/scripts/syntax/lint_template_syntax.py"
 DIFF_QUALITY="$SKILL_ROOT/scripts/security/audit_diff_quality.py"
 DOCKER_HEALTH="$SKILL_ROOT/scripts/governance/audit_docker_health.py"
+PYTHON_BIN="${PYTHON_BIN:-$(command -v python3 2>/dev/null || command -v python 2>/dev/null || echo python3)}"
 
 run_in_env() {
     if [ -n "$DOCKER_SVC" ]; then
@@ -64,14 +65,14 @@ ALL_PASS=true
 if [ -f "$TEMPLATE_LINTER" ]; then
     T_START=$(date +%s)
     echo -n "Running Template Syntax Audit (Liquid / Stencil)... "
-    if python3 "$TEMPLATE_LINTER" --git-diff --repo "$TARGET_DIR" >/dev/null 2>&1; then
+    if "$PYTHON_BIN" "$TEMPLATE_LINTER" --git-diff --repo "$TARGET_DIR" >/dev/null 2>&1; then
         TEMPLATE_STATUS="PASS"
         echo "PASS"
     else
         TEMPLATE_STATUS="FAILED"
         ALL_PASS=false
         echo "FAILED"
-        python3 "$TEMPLATE_LINTER" --git-diff --repo "$TARGET_DIR" || true
+        "$PYTHON_BIN" "$TEMPLATE_LINTER" --git-diff --repo "$TARGET_DIR" || true
     fi
     TEMPLATE_TIME="$(( $(date +%s) - T_START ))s"
 fi
@@ -197,7 +198,7 @@ if [ -f "requirements.txt" ] || [ -f "pyproject.toml" ]; then
         TEST_CMD="pytest / unittest"
         if run_in_env "command -v pytest >/dev/null 2>&1 && pytest tests/ -q" >/dev/null 2>&1; then
             TEST_STATUS="PASS"; echo "PASS"
-        elif run_in_env "python3 -m unittest discover tests/" >/dev/null 2>&1; then
+        elif run_in_env "(command -v python3 >/dev/null 2>&1 && python3 -m unittest discover tests/ || python -m unittest discover tests/)" >/dev/null 2>&1; then
             TEST_STATUS="PASS"; echo "PASS"
         else
             TEST_STATUS="FAILED"; ALL_PASS=false; echo "FAILED"
@@ -207,8 +208,8 @@ if [ -f "requirements.txt" ] || [ -f "pyproject.toml" ]; then
     if [ "$LINT_STATUS" = "SKIPPED" ]; then
         echo -n "Running Python Syntax Compilation... "
         T_START=$(date +%s)
-        LINT_CMD="python3 -m py_compile"
-        if run_in_env "python3 -c \"import os, py_compile; [py_compile.compile(os.path.join(r, f), doraise=True) for r, _, fs in os.walk('.') if not any(p in r for p in ['venv', '.venv', '__pycache__', '.git', 'node_modules']) for f in fs if f.endswith('.py')]\"" >/dev/null 2>&1; then
+        LINT_CMD="python -m py_compile"
+        if run_in_env "(command -v python3 >/dev/null 2>&1 && PY=python3 || PY=python; \$PY -c \"import os, py_compile; [py_compile.compile(os.path.join(r, f), doraise=True) for r, _, fs in os.walk('.') if not any(p in r for p in ['venv', '.venv', '__pycache__', '.git', 'node_modules']) for f in fs if f.endswith('.py')]\")" >/dev/null 2>&1; then
             LINT_STATUS="PASS"; echo "PASS"
         else
             LINT_STATUS="FAILED"; ALL_PASS=false; echo "FAILED"
@@ -267,7 +268,7 @@ fi
 # 6. Senior Diff Risk Scanner (SQL/Shell injection, N+1, missing timeouts, swallowed errors)
 DIFF_STATUS="SKIPPED"
 if [ -f "$DIFF_QUALITY" ]; then
-    if python3 "$DIFF_QUALITY" "$TARGET_DIR"; then
+    if "$PYTHON_BIN" "$DIFF_QUALITY" "$TARGET_DIR"; then
         DIFF_STATUS="PASS"
     else
         DIFF_STATUS="FAILED"
@@ -278,7 +279,7 @@ fi
 # 7. Read-only Docker Stack Health (when compose file exists)
 DOCKER_STATUS="SKIPPED"
 if [ -f "$DOCKER_HEALTH" ] && ([ -f "docker-compose.yml" ] || [ -f "docker-compose.yaml" ] || [ -f "compose.yml" ] || [ -f "compose.yaml" ]); then
-    if python3 "$DOCKER_HEALTH" "$TARGET_DIR"; then
+    if "$PYTHON_BIN" "$DOCKER_HEALTH" "$TARGET_DIR"; then
         DOCKER_STATUS="PASS"
     else
         DOCKER_STATUS="FAILED"

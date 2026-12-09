@@ -12,6 +12,28 @@ import os
 import re
 import sys
 
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+SKILL_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, "../.."))
+
+
+def load_forbidden_identity_terms():
+    env_val = os.environ.get("PT_FORBIDDEN_IDENTITY_TERMS")
+    if env_val is not None:
+        return [t.strip() for t in env_val.split(",") if t.strip()]
+    for cand in (
+        os.path.join(SKILL_ROOT, "config", "local.json"),
+        os.path.expanduser("~/.config/process-task/local.json"),
+    ):
+        if os.path.isfile(cand):
+            try:
+                data = json.loads(open(cand, encoding="utf-8").read())
+                terms = data.get("forbidden_identity_terms") or []
+                if isinstance(terms, list):
+                    return [str(t).strip() for t in terms if str(t).strip()]
+            except Exception:
+                pass
+    return []
+
 
 def extract_handover_comment(target_path):
     if os.path.isfile(target_path):
@@ -115,6 +137,7 @@ def lint_comment(text):
     local_path_pattern = re.compile(
         r"(?:file:///[^\s\)\]`'\"]+|"
         r"(?:/var/www|/home|/Users)/[^\s\)\]`'\"]+|"
+        r"(?<![A-Za-z0-9_.-])[A-Za-z]:[\\/][^\s\)\]`'\"]+|"
         r"(?<![A-Za-z0-9_./:-])(?:tasks|evidence)/[A-Za-z0-9_.*-]+(?:/[^\s\)\]`'\"]*)?)",
         re.IGNORECASE,
     )
@@ -136,6 +159,17 @@ def lint_comment(text):
             "rule": "CLIENT_ACTION_BLOCK_MISSING",
             "message": "Comment references apps/settings/metafields but is missing a formal 'Action Required from Client' block to guide PM/Admin configuration."
         })
+
+    # 7. Configurable Agency / Internal Identity Confidentiality Check (from config/local.json or PT_FORBIDDEN_IDENTITY_TERMS)
+    for term in load_forbidden_identity_terms():
+        pat = re.compile(r"(?<![A-Za-z0-9])" + re.escape(term) + r"(?=[._+\-@0-9]|[^A-Za-z]|$)", re.IGNORECASE)
+        m = pat.search(text)
+        if m:
+            issues.append({
+                "severity": "FAIL",
+                "rule": "FORBIDDEN_IDENTITY_LEAK",
+                "message": f"Found forbidden internal identity term `{m.group(0)}` (configured in `forbidden_identity_terms`). Replace with neutral test identity before posting to client/QA."
+            })
 
     return issues
 

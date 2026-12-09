@@ -9,7 +9,7 @@ This reference defines the specialized review checklists, subagent contracts, an
 | Profile | Characteristics | Model / Effort | Verification Floor | Review Gates Required |
 | :--- | :--- | :--- | :--- | :--- |
 | **`FAST`** | Bounded copy/text edits, minor CSS/styling tweak, documentation, links (including on Checkout/Cart/Payment UI), zero behavior, state, or contract change. | Efficient / Low | Basic (<= 1 screen docs) | No Subagent Review (`N/A`) |
-| **`BUILD`** | Standard bounded feature, UI/form fix, newsletter/CRM marketing opt-in, CRM contact sync (`accepts_marketing`), analytics/tracking, or swapping a known non-transactional helper/endpoint (even inside Checkout/Cart/Order-Confirmation UI when money calculations, payment transactions, AuthN/AuthZ, order/inventory state, and DB schema are untouched). | General / Medium | Standard (focused blast radius, `batch_search` cross-task check) | Gate 1: `N/A` \| **Gate 2: Lightweight Adversarial Self-Audit** (full-file re-read + wrapper-default check + >=2 negative probes) |
+| **`BUILD`** | Standard bounded feature, UI/form fix, newsletter/CRM marketing opt-in, CRM contact sync (`accepts_marketing`), analytics/tracking, or swapping a known non-transactional helper/endpoint (even inside Checkout/Cart/Order-Confirmation UI when money calculations, payment transactions, AuthN/AuthZ, order/inventory state, and DB schema are untouched). | General / Medium | Standard (focused blast radius, `batch_search` cross-task check) | Gate 1: `N/A` \| **Gate 2: Lightweight Adversarial Self-Audit via `requesting-code-review`** (full-file re-read + Security/Loops/Error-Handling check + wrapper-default check + >=2 negative probes) |
 | **`DEEP`** | Multi-module logic/state refactor, XHR/`fetch` wrappers, async race conditions, unfamiliar cross-module behavior, performance/leak bottleneck, shared base layout/config side-effects, or unexplained failure. | Strong / High | Full (`batch_search` collision scan, caller audit) | **Gate 1 (Structured Machine Self-Audit; Subagent on-demand)** + **Gate 2 (Structured Machine Self-Audit; Subagent on-demand)** + **Systematic Debugging** |
 | **`CRITICAL`** | **Mechanism-based only (never by folder/page name alone):** modifies logic for (1) **Money & Payment Execution** (price/tax/shipping/discount/total calculation, payment capture/refund/webhook signing or transaction state), (2) **AuthN/AuthZ & Security** (login/session/token minting, SSO, RBAC/IDOR checks, secrets handling, XSS/injection sinks — *NOT* passing existing shopper `email`/`phone` or preserving existing CSRF headers), (3) **Irreversible Transactional/Data Mutations** (order placement/status/refund, inventory transitions, ERP order/financial write sync, destructive/locking DB migrations — *NOT* marketing/newsletter preference flags), or (4) **Breaking Public API / External Contracts**. | Strong / High or XHigh | Strict (full blast radius and regression audit) | **Gate 1 (Mandatory Subagent Plan Review)** + **Gate 2 (Mandatory Subagent Code Review)** |
 | **`EPIC`** | Multi-repo, multi-domain, new DB tables + 3rd-party integration, ≥ 3 new screens, or ET > 40h. Satisfies ≥ 2/5 triggers. | Strong / XHigh | **Decomposition-first**: Mini Architecture Probe → Sub-task breakdown (each ≤ 24h, single-repo scope) → Each sub-task inherits own profile (`BUILD`/`DEEP`/`CRITICAL`) and runs its own Gate 1/Gate 2 per that profile. Parent `03` aggregates all sub-task verdicts via AND logic. | **Decomposition Gate (User Approval)** before sub-task scaffold. Per-sub-task gates per inherited profile. |
@@ -68,11 +68,12 @@ Before locking an implementation plan on complex, multi-repo, or stateful domain
 Triggered once code implementation is complete on `<TASK_ID>`:
 - **`BUILD` tasks**: Executed via **Lightweight Adversarial Self-Audit** directly by the Main Agent (zero subagent cost, mandatory before finalizing `03`):
   1. Re-read the full modified and newly created files (`read_file` + `git status --porcelain`, never rely on `git diff` alone).
-  2. Verify actual runtime behavior/defaults of any framework or library wrappers invoked (caching visibility, middleware, escaping, retries, timeouts, serialization — never assume passed options aren't overridden).
-  3. Execute at least **2–3 adversarial/negative probes** matching the task surface (e.g., type-confused inputs, malformed/boundary encodings, auth/cache leaks, cross-layer normalization mismatches, or sibling UI regressions) with fresh receipts.
-  4. Record as `PASS (Lightweight Self-Audit — BUILD)` in `03` Section 2.
-- **`DEEP` tasks**: Executed via **Structured Machine Self-Audit** directly by the Main Agent to maximize speed and conserve token budget.
-- **`CRITICAL` tasks (or on explicit user request)**: Mandatory independent Subagent review under **Strict No-Priming**.
+  2. Audit modified/new code against the Code Quality & Security Checklist in `../requesting-code-review/SKILL.md` (Security/AuthZ/sinks, infinite loops/N+1/unbounded queries, resource cleanup, swallowed errors/transactions).
+  3. Verify actual runtime behavior/defaults of any framework or library wrappers invoked (caching visibility, middleware, escaping, retries, timeouts, serialization — never assume passed options aren't overridden).
+  4. Execute at least **2–3 adversarial/negative probes** matching the task surface (e.g., type-confused inputs, malformed/boundary encodings, auth/cache leaks, cross-layer normalization mismatches, or sibling UI regressions) with fresh receipts.
+  5. Record as `PASS (Lightweight Self-Audit — BUILD)` in `03` Section 2.
+- **`DEEP` tasks**: Executed via **Structured Machine Self-Audit** directly by the Main Agent against `../requesting-code-review/SKILL.md` and the 8-Point Audit Mandate below to maximize speed and conserve token budget.
+- **`CRITICAL` tasks (or on explicit user request)**: Mandatory independent Subagent review under **Strict No-Priming** using `../requesting-code-review/SKILL.md` and `../requesting-code-review/code-reviewer.md`.
 
 > [!WARNING]
 > **Anti-Blindspot Iron Law: Never Rely on `git diff` Alone**
@@ -80,7 +81,7 @@ Triggered once code implementation is complete on `<TASK_ID>`:
 > 1. It completely hides new untracked files (check `git status --porcelain`).
 > 2. It strips out the surrounding class/function architecture and lifecycle context.
 > 3. It cannot prove that code compiles, types pass, or edge cases run cleanly.
-> **Mandatory Review Scope**: Always pair revision diffs with `git status --porcelain`, `view_file` on surrounding code, and raw machine receipts from `skills/verification-loop/SKILL.md`.
+> **Mandatory Review Scope**: Always pair revision diffs with `git status --porcelain`, `view_file` on surrounding code, and raw machine receipts from `../verification-loop/SKILL.md`.
 
 ### Subagent Invocation & Working Tree Inspection (Strict No-Priming — CRITICAL)
 - **Role**: `Strict Code Reviewer / Auditor` (`Model: inherit`, read-only tools: `view_file`, `grep`, `run_command` read-only).
@@ -90,16 +91,18 @@ Triggered once code implementation is complete on `<TASK_ID>`:
   - Machine outputs from `verification-loop`.
   - **File Allowlist Lock**: Reviewer (and Debugger) subagents MUST NOT demand refactoring or bug-fixing in files outside the user-approved `02` allowlist unless the diff directly introduces a build/type/caller break there — if that happens, Main Agent pauses for explicit user approval before modifying extra files.
   - **Non-Interactive Tool Guard**: NEVER run bare `npx <pkg>` inside subagents or automated checks when `node_modules` may be absent (interactive `Ok to proceed?` prompts hang forever). Always use `npx --no-install <pkg>` or check `[ -x node_modules/.bin/<pkg> ]` first.
+  - **agy-fast Brief**: Always instruct subagents to use `mcp_agy-fast_fast_*` when mounted (otherwise `node ~/.gemini/config/plugins/agy-fast/dist/mcp-server.mjs --cli ...`), `quick_outline` for large files, and ranged `read_file` (`<=200` lines).
   - *Never pass the author's trial-and-error notes or self-justifications.*
 
-### 6-Point Deep Code Audit Mandate
+### 8-Point Deep Code Quality & Security Audit Mandate
 1. Inspect **full surrounding file context** (`view_file`) around modified lines.
-2. Audit hidden pitfalls: memory leaks, unmounted async callbacks, event listener cleanups, null-safety, array bounds, CSS leakage, and public contract preservation.
-3. Verify 100% delivery of every criterion in `01_requirement.md`.
-4. **Regression Audit on Delta Fixes (Round 2+)**: Confirm patches do not regress previously passing ACs.
-5. **Intermediate State Transition Verification**: Confirm option/swatch clicks, dropdown toggles, and multi-step transitions handle intermediate states cleanly without throwing exceptions.
-6. **Contextual Siblings & Side-Effect Inspection**: Confirm DOM/state updates do not corrupt adjacent sibling nodes (price labels, badges, stock indicators) or leak unescaped template tags/HTML.
-7. **Convention Mirroring & Anti-Hardcoding Audit** (per [`references/code_hygiene_conventions.md`](code_hygiene_conventions.md)): Confirm zero hardcoded user-facing text (sourced from translation files/keys), zero hardcoded business/pricing thresholds, zero magic styling numbers, zero fabricated default fallbacks, and 100% adherence to the surrounding module's native dialect and naming conventions.
+2. Audit hidden pitfalls: memory leaks, unmounted async callbacks, event listener cleanups, null-safety, array bounds, CSS leakage, **silent exception swallowing (`catch {}`), atomic DB transactions for multi-step writes**, and public contract preservation.
+3. **Security & AuthZ Sinks Audit**: Verify server-side AuthN/AuthZ/IDOR checks, parameterized queries (no SQLi/NoSQLi), output escaping (no raw XSS sinks), SSRF/mass-assignment/path-traversal guards, and zero leaked secrets/PII (applies to `BUILD`/`DEEP` as well as `CRITICAL`).
+4. **Loops, Complexity & Query Performance Audit**: Verify termination bounds on loops/recursion and reactive hooks (`useEffect`/`watch`, no infinite loop/re-render), zero N+1 DB queries or sequential API calls inside loops, no nested `O(n^2)` over unbounded datasets, and pagination/`LIMIT` on list queries.
+5. Verify 100% delivery of every criterion in `01_requirement.md`.
+6. **Regression Audit on Delta Fixes (Round 2+)**: Confirm patches do not regress previously passing ACs.
+7. **Intermediate State Transition Verification**: Confirm option/swatch clicks, dropdown toggles, and multi-step transitions handle intermediate states cleanly without throwing exceptions.
+8. **Contextual Siblings, Side-Effects & Convention Mirroring** (per [`references/code_hygiene_conventions.md`](code_hygiene_conventions.md)): Confirm DOM/state updates do not corrupt adjacent sibling nodes or leak unescaped tags, and confirm zero hardcoded copy/thresholds/magic numbers, zero fabricated default fallbacks, and 100% adherence to the surrounding module's native dialect and naming conventions.
 
 ### Finding & Sign-Off Protocol
 1. **Severity Tiers**:

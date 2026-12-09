@@ -198,6 +198,33 @@ function httpGetJson(url) {
 }
 
 function resolveChromeBin() {
+  if (process.env.CHROME_BIN && fs.existsSync(process.env.CHROME_BIN)) {
+    return process.env.CHROME_BIN;
+  }
+  if (process.platform === 'win32') {
+    const winRoots = [process.env.PROGRAMFILES, process.env['PROGRAMFILES(X86)'], process.env.LOCALAPPDATA].filter(Boolean);
+    const relPaths = [
+      path.join('Google', 'Chrome', 'Application', 'chrome.exe'),
+      path.join('Chromium', 'Application', 'chrome.exe'),
+      path.join('Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    ];
+    for (const root of winRoots) {
+      for (const rel of relPaths) {
+        const cand = path.join(root, rel);
+        if (fs.existsSync(cand)) return cand;
+      }
+    }
+    return 'chrome.exe';
+  }
+  if (process.platform === 'darwin') {
+    const macCands = [
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    ];
+    for (const cand of macCands) {
+      if (fs.existsSync(cand)) return cand;
+    }
+  }
   const candidates = ['google-chrome-stable', 'google-chrome', 'chromium', 'chromium-browser'];
   for (const bin of candidates) {
     try {
@@ -206,6 +233,34 @@ function resolveChromeBin() {
     } catch (_) {}
   }
   return 'google-chrome';
+}
+
+function resolveGitBashWin32() {
+  if (process.env.PT_BASH_BIN && fs.existsSync(process.env.PT_BASH_BIN)) {
+    return process.env.PT_BASH_BIN;
+  }
+  const winRoots = [process.env.PROGRAMFILES, process.env['PROGRAMFILES(X86)']].filter(Boolean);
+  const cands = [];
+  for (const root of winRoots) {
+    cands.push(path.join(root, 'Git', 'bin', 'bash.exe'), path.join(root, 'Git', 'usr', 'bin', 'bash.exe'));
+  }
+  if (process.env.LOCALAPPDATA) {
+    cands.push(
+      path.join(process.env.LOCALAPPDATA, 'Programs', 'Git', 'bin', 'bash.exe'),
+      path.join(process.env.LOCALAPPDATA, 'Programs', 'Git', 'usr', 'bin', 'bash.exe')
+    );
+  }
+  for (const cand of cands) {
+    if (fs.existsSync(cand)) return cand;
+  }
+  return 'bash';
+}
+
+function execShellScript(scriptPath, args, opts) {
+  if (process.platform === 'win32') {
+    return execFileSync(resolveGitBashWin32(), [scriptPath, ...args], opts);
+  }
+  return execFileSync(scriptPath, args, opts);
 }
 
 function resolveRepoBrowserCdp(repoDir, autoStart = true) {
@@ -217,7 +272,7 @@ function resolveRepoBrowserCdp(repoDir, autoStart = true) {
 
   let statusCode = 0;
   try {
-    execFileSync(chromeSh, ['status'], { env, stdio: 'ignore' });
+    execShellScript(chromeSh, ['status'], { env, stdio: 'ignore' });
   } catch (err) {
     statusCode = typeof err.status === 'number' ? err.status : 1;
   }
@@ -230,10 +285,10 @@ function resolveRepoBrowserCdp(repoDir, autoStart = true) {
     if (!autoStart) {
       throw new Error(`.browser session is not running in ${found.repoDir} (run '${chromeSh} start' or omit --no-auto-start).`);
     }
-    execFileSync(chromeSh, ['start'], { env, stdio: 'pipe' });
+    execShellScript(chromeSh, ['start'], { env, stdio: 'pipe' });
   }
 
-  const cdpOut = execFileSync(chromeSh, ['cdp-url'], { env, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
+  const cdpOut = execShellScript(chromeSh, ['cdp-url'], { env, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
   const cdpUrl = normalizeCdpBaseUrl(cdpOut);
   if (!cdpUrl) {
     throw new Error(`chrome.sh cdp-url returned empty output in ${found.repoDir}`);

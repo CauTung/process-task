@@ -172,6 +172,18 @@
       "args": ["--live <GTM_ID_OR_FILE>", "--staging <GTM_ID_OR_FILE>", "[--search TERM]", "[--output JSON]"]
     },
     {
+      "name": "assert_runtime_geometry",
+      "entrypoint": "scripts/visual/assert_runtime_geometry.js",
+      "description": "Spatial geometry and runtime defect assertion engine across mobile and desktop viewports.",
+      "args": ["<URL>", "[--order ...]", "[--nowrap ...]", "[--single-line ...]"]
+    },
+    {
+      "name": "probe_remote_receipt",
+      "entrypoint": "scripts/network/probe_remote_receipt.py",
+      "description": "Task-scoped remote preview and CDN cache probe gatekeeper verifying deployed diff markers.",
+      "args": ["<URL>", "[--repo DIR]", "[--max-wait SEC]"]
+    },
+    {
       "name": "sanitize_browser_session",
       "entrypoint": "scripts/visual/sanitize_browser_session.js",
       "description": "Enforces zero-ghost-theme testing (clears preview cookies, asserts live theme role) and strips obstructing overlays before screenshotting.",

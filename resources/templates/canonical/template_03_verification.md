@@ -8,6 +8,7 @@
 - **Feedback Watermark**: [Initial Ticket Sync | Comment #<ID> / Sync <timestamp>]
 - **Verification Environment**: [Remote Preview / Theme / Branch URL (list all regional stores if multi-store) | Staging URL | Local Dev Runtime | Sandbox]
 - **Feature Branch**: `<expected_branch>` (Repo(s): `<repo_path(s)>`)
+- **Tested Build / Commit**: `<commit_hash_or_diff_fingerprint>` *(single source for Section 3; override inline only when an AC ran on a different build)*
 
 ---
 
@@ -73,30 +74,22 @@
 
 ## 3. Living Acceptance Verification Matrix
 <!-- Save UI screenshots strictly in evidence/screenshots/r<round>_<ac_id>_<viewport>.png (never in images/). Require raw machine proof for PASS.
+Structural Compaction: keep PASS criteria to 1 concise line with observation + evidence link (header Tested Build applies by default); expand sub-bullets ONLY for FAILED / BLOCKED / WAIVED / build overrides.
 Include 3.1 (AC + QA) for every task. Include 3.2 (BA) and 3.3 (Real End-User) ONLY if those subsections exist in 01_requirement.md — omit otherwise. -->
 
 ### 3.1 Ticket ACs & QA Verification (Functional, Technical UI/UX, Edge Cases & Regression)
-- [ ] **AC 1 [<Explicit ticket AC>]**: [PASS | FAILED | BLOCKED | NOT RUN | RE-CHECK NEEDED | Needs Human Check]  
-  - *Target Surface / Input*: [Desktop 1440px & Mobile 375px | Store/Region | API Endpoint | CLI]
-  - *Tested Build / Commit*: `<commit_hash_or_build_id>`
-  - *Evidence*: `[r1_ac1](evidence/screenshots/r1_ac1_desktop_1440.png)` (Screenshot, audit JSON, API payload, or CLI log)
-  - *Observation*: Concise description of observed runtime behavior.
-- [ ] **QA 1 [<Functional / Edge / Viewport / A11y / Intermediate State / Sibling Regression Check>]**: [PASS | FAILED | BLOCKED | NOT RUN | RE-CHECK NEEDED | Needs Human Check]  
-  - *Tested Build / Commit*: `<commit_hash_or_build_id>`
-  - *Evidence*: `<375px & 1440px screenshot / audit JSON / malformed payload / F5 / sibling DOM inspect>`
-  - *Observation*: Concise description of observed runtime behavior.
+- [ ] **AC 1 [<Explicit ticket AC>]**: [PASS | FAILED | BLOCKED | NOT RUN | RE-CHECK NEEDED | Needs Human Check] — Concise observed runtime outcome on `<surface>` ([evidence](evidence/screenshots/r1_ac1_desktop_1440.png)).
+- [ ] **QA 1 [<Functional / Edge / Viewport / A11y / Intermediate State / Sibling Regression Check>]**: [PASS | FAILED | BLOCKED | NOT RUN | RE-CHECK NEEDED | Needs Human Check] — Concise observed outcome ([evidence](evidence/.probes/ui_audit_r1_ui.json)).
+<!-- Expand multi-line sub-bullets ONLY when an item is FAILED, BLOCKED, or tested on a different build:
+  - *Blocker / Defect*: <Exact failure or missing precondition>
+  - *Override Build / Evidence*: `<commit_or_url>` | [proof](...)
+-->
 
 ### 3.2 Business Rules (`BA` — Omit if Not in `01`)
-- [ ] **BA 1 [<Business Rule / State Transition / RBAC Check>]**: [PASS | FAILED | BLOCKED | NOT RUN | RE-CHECK NEEDED | Needs Human Check]  
-  - *Tested Build / Commit*: `<commit_hash_or_build_id>`
-  - *Evidence*: `<boundary proof / state trace / error policy check>`
-  - *Observation*: Concise description of observed runtime behavior.
+- [ ] **BA 1 [<Business Rule / State Transition / RBAC Check>]**: [PASS | FAILED | BLOCKED | NOT RUN | RE-CHECK NEEDED | Needs Human Check] — Concise boundary/state proof ([evidence](...)).
 
 ### 3.3 Real End-User Perspective (`UX` — Omit if Not in `01`)
-- [ ] **UX 1 [<Clarity / Flow Continuity / Trust / Real-World Context Check>]**: [PASS | FAILED | BLOCKED | NOT RUN | RE-CHECK NEEDED | Needs Human Check]  
-  - *Tested Build / Commit*: `<commit_hash_or_build_id>`
-  - *Evidence*: `<visual walkthrough / real-user flow check>`
-  - *Observation*: Concise human-perspective observation (clear, low-friction, cohesive, sensible in real usage).
+- [ ] **UX 1 [<Clarity / Flow Continuity / Trust / Real-World Context Check>]**: [PASS | FAILED | BLOCKED | NOT RUN | RE-CHECK NEEDED | Needs Human Check] — Concise human-perspective observation ([evidence](...)).
 
 ---
 
