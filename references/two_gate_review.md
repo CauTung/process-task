@@ -9,7 +9,7 @@ This reference defines the specialized review checklists, subagent contracts, an
 | Profile | Characteristics | Model / Effort | Verification Floor | Review Gates Required |
 | :--- | :--- | :--- | :--- | :--- |
 | **`FAST`** | Bounded copy/text edits, minor CSS/styling tweak, documentation, links (including on Checkout/Cart/Payment UI), zero behavior, state, or contract change. | Efficient / Low | Basic (<= 1 screen docs) | No Subagent Review (`N/A`) |
-| **`BUILD`** | Standard bounded feature, UI/form fix, newsletter/CRM marketing opt-in, CRM contact sync (`accepts_marketing`), analytics/tracking, or swapping a known non-transactional helper/endpoint (even inside Checkout/Cart/Order-Confirmation UI when money calculations, payment transactions, AuthN/AuthZ, order/inventory state, and DB schema are untouched). | General / Medium | Standard (focused blast radius, `batch_search` cross-task check) | Gate 1: `N/A` \| **Gate 2: Lightweight Adversarial Self-Audit via `requesting-code-review`** (full-file re-read + Security/Loops/Error-Handling check + wrapper-default check + >=2 negative probes) |
+| **`BUILD`** | Standard bounded feature, UI/form fix, newsletter/CRM marketing opt-in, CRM contact sync (`accepts_marketing`), analytics/tracking, or swapping a known non-transactional helper/endpoint (even inside Checkout/Cart/Order-Confirmation UI when money calculations, payment transactions, AuthN/AuthZ, order/inventory state, and DB schema are untouched). | General / Medium | Standard (focused blast radius, `batch_search` cross-task check) | Gate 1: `N/A` \| **Gate 2: Lightweight Adversarial Self-Audit** (full-file re-read + 8-Point Audit below + wrapper-default check + >=2 negative probes) |
 | **`DEEP`** | Multi-module logic/state refactor, XHR/`fetch` wrappers, async race conditions, unfamiliar cross-module behavior, performance/leak bottleneck, shared base layout/config side-effects, or unexplained failure. | Strong / High | Full (`batch_search` collision scan, caller audit) | **Gate 1 (Structured Machine Self-Audit; Subagent on-demand)** + **Gate 2 (Structured Machine Self-Audit; Subagent on-demand)** + **Systematic Debugging** |
 | **`CRITICAL`** | **Mechanism-based only (never by folder/page name alone):** modifies logic for (1) **Money & Payment Execution** (price/tax/shipping/discount/total calculation, payment capture/refund/webhook signing or transaction state), (2) **AuthN/AuthZ & Security** (login/session/token minting, SSO, RBAC/IDOR checks, secrets handling, XSS/injection sinks — *NOT* passing existing shopper `email`/`phone` or preserving existing CSRF headers), (3) **Irreversible Transactional/Data Mutations** (order placement/status/refund, inventory transitions, ERP order/financial write sync, destructive/locking DB migrations — *NOT* marketing/newsletter preference flags), or (4) **Breaking Public API / External Contracts**. | Strong / High or XHigh | Strict (full blast radius and regression audit) | **Gate 1 (Mandatory Subagent Plan Review)** + **Gate 2 (Mandatory Subagent Code Review)** |
 | **`EPIC`** | Multi-repo, multi-domain, new DB tables + 3rd-party integration, ≥ 3 new screens, or ET > 40h. Satisfies ≥ 2/5 triggers. | Strong / XHigh | **Decomposition-first**: Mini Architecture Probe → Sub-task breakdown (each ≤ 24h, single-repo scope) → Each sub-task inherits own profile (`BUILD`/`DEEP`/`CRITICAL`) and runs its own Gate 1/Gate 2 per that profile. Parent `03` aggregates all sub-task verdicts via AND logic. | **Decomposition Gate (User Approval)** before sub-task scaffold. Per-sub-task gates per inherited profile. |
@@ -58,7 +58,7 @@ Before locking an implementation plan on complex, multi-repo, or stateful domain
 ### Output, Context Economy & No-Loop Re-Review Rule
 - Status cycle: `NOT RUN` → `IN PROGRESS` → `NEEDS FIX` → `PASS (Audited by Subagent — CRITICAL)` | `PASS (Self-Audited with Machine Trace — DEEP)` (or `BLOCKED — No Subagent Support`).
 - Every critique MUST cite **exact file path, line number, and failure scenario**.
-- **No-Loop Re-Review & Scope Filter**: Read targeted line ranges (`<=150` lines) and use `batch_search` for sibling collisions. When Gate 1 returns `NEEDS FIX`, Main Agent filters findings through `receiving-code-review` rigor: address every valid *in-scope* finding in `01`/`02` in one clean pass (`fast_apply_edits` or `write_file`), and log *out-of-scope / pre-existing* suggestions in `Protocol C` rather than expanding `Affected Files`. Do **not** re-invoke the Gate 1 subagent for wording/detail adjustments — re-invoke only if the core architecture changed or a Critical security/data-loss flaw required a full redesign.
+- **No-Loop Re-Review & Scope Filter**: Read targeted line ranges (`<=150` lines) and use `batch_search` for sibling collisions. When Gate 1 returns `NEEDS FIX`, verify every finding technically against code/constraints: address valid *in-scope* findings in `01`/`02` in one clean pass, push back with evidence on mistaken items, and log *out-of-scope / pre-existing* suggestions in `Protocol C` rather than expanding `Affected Files`. Do **not** re-invoke the Gate 1 subagent for wording/detail adjustments — re-invoke only if the core architecture changed or a Critical security/data-loss flaw required a full redesign.
 - For `CRITICAL` when subagents are unavailable: Record `BLOCKED — No Subagent Support` alongside the machine self-audit trace and pause for explicit user override approval.
 
 ---
@@ -68,12 +68,12 @@ Before locking an implementation plan on complex, multi-repo, or stateful domain
 Triggered once code implementation is complete on `<TASK_ID>`:
 - **`BUILD` tasks**: Executed via **Lightweight Adversarial Self-Audit** directly by the Main Agent (zero subagent cost, mandatory before finalizing `03`):
   1. Re-read the full modified and newly created files (`read_file` + `git status --porcelain`, never rely on `git diff` alone).
-  2. Audit modified/new code against the Code Quality & Security Checklist in `../requesting-code-review/SKILL.md` (Security/AuthZ/sinks, infinite loops/N+1/unbounded queries, resource cleanup, swallowed errors/transactions).
+  2. Audit modified/new code against the **8-Point Deep Code Quality & Security Audit Mandate** below (Security/AuthZ/sinks, infinite loops/N+1/unbounded queries, resource cleanup, swallowed errors/transactions, behavior-first scoped tests).
   3. Verify actual runtime behavior/defaults of any framework or library wrappers invoked (caching visibility, middleware, escaping, retries, timeouts, serialization — never assume passed options aren't overridden).
   4. Execute at least **2–3 adversarial/negative probes** matching the task surface (e.g., type-confused inputs, malformed/boundary encodings, auth/cache leaks, cross-layer normalization mismatches, or sibling UI regressions) with fresh receipts.
   5. Record as `PASS (Lightweight Self-Audit — BUILD)` in `03` Section 2.
-- **`DEEP` tasks**: Executed via **Structured Machine Self-Audit** directly by the Main Agent against `../requesting-code-review/SKILL.md` and the 8-Point Audit Mandate below to maximize speed and conserve token budget.
-- **`CRITICAL` tasks (or on explicit user request)**: Mandatory independent Subagent review under **Strict No-Priming** using `../requesting-code-review/SKILL.md` and `../requesting-code-review/code-reviewer.md`.
+- **`DEEP` tasks**: Executed via **Structured Machine Self-Audit** directly by the Main Agent against the 8-Point Audit Mandate below to maximize speed and conserve token budget.
+- **`CRITICAL` tasks (or on explicit user request)**: Mandatory independent Subagent review under **Strict No-Priming** (`TypeName: "self"`, `Role: "Code Reviewer"`, `Model: "inherit"`) using the working-tree inspection contract and 8-Point Audit Mandate below.
 
 > [!WARNING]
 > **Anti-Blindspot Iron Law: Never Rely on `git diff` Alone**
@@ -81,14 +81,15 @@ Triggered once code implementation is complete on `<TASK_ID>`:
 > 1. It completely hides new untracked files (check `git status --porcelain`).
 > 2. It strips out the surrounding class/function architecture and lifecycle context.
 > 3. It cannot prove that code compiles, types pass, or edge cases run cleanly.
-> **Mandatory Review Scope**: Always pair revision diffs with `git status --porcelain`, `view_file` on surrounding code, and raw machine receipts from `../verification-loop/SKILL.md`.
+> **Mandatory Review Scope**: Always pair revision diffs with `git status --porcelain`, `read_file` on surrounding code, and raw machine receipts from `pt.py check-local`.
 
 ### Subagent Invocation & Working Tree Inspection (Strict No-Priming — CRITICAL)
-- **Role**: `Strict Code Reviewer / Auditor` (`Model: inherit`, read-only tools: `view_file`, `grep`, `run_command` read-only).
+- **Role**: `Strict Code Reviewer / Auditor` (`Model: inherit`, read-only tools: `read_file`, `batch_search`, `run_command` read-only).
 - Provide ONLY `00_*_ticket.md` (original ticket ask), `01_requirement.md`, **Approved File Allowlist** & verified contracts from `02` Sec 1–2, and the **complete working context**:
-  - `git status --porcelain` + `view_file` for all untracked files.
+  - `git status --porcelain` + `read_file` for all untracked files.
   - `git diff origin/<base_branch>` (or `git diff origin/<base_branch>...HEAD` + `git diff HEAD` if commits exist).
-  - Machine outputs from `verification-loop`.
+  - Machine outputs from `pt.py check-local` (Build, Type-Check, Lint, Scoped Tests, Blast Radius).
+  - Output required from reviewer: `Strengths`, `Issues` grouped into `Critical (Blocker)` / `Important (Quality Blocker)` / `Minor (Suggestion)` using `File:line | What's wrong | Why it matters | How to fix` (write "None found" for empty tiers — never fabricate), and final `Verdict: PASS | WITH FIXES | REJECTED`.
   - **File Allowlist Lock**: Reviewer (and Debugger) subagents MUST NOT demand refactoring or bug-fixing in files outside the user-approved `02` allowlist unless the diff directly introduces a build/type/caller break there — if that happens, Main Agent pauses for explicit user approval before modifying extra files.
   - **Non-Interactive Tool Guard**: NEVER run bare `npx <pkg>` inside subagents or automated checks when `node_modules` may be absent (interactive `Ok to proceed?` prompts hang forever). Always use `npx --no-install <pkg>` or check `[ -x node_modules/.bin/<pkg> ]` first.
   - **agy-fast Brief**: Always instruct subagents to use `mcp_agy-fast_fast_*` when mounted (otherwise `node ~/.gemini/config/plugins/agy-fast/dist/mcp-server.mjs --cli ...`), `quick_outline` for large files, and ranged `read_file` (`<=200` lines).

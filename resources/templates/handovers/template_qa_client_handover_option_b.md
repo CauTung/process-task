@@ -1,37 +1,125 @@
-# Client & QA Handover Comment (Option B)
+# Client & QA Handover Comment Templates (Option B & Tracker Formats)
 
-> **Mandatory Usage**: Use this block exclusively when the feature is deployed to the preview/staging environment and 100% of applicable acceptance criteria have passed with fresh visual proof (`VERDICT: READY / PASS`).
-> **Quality Standard**: Zero emojis, non-technical steps, specific test links, single root cause, validated via `scripts/governance/lint_handover.py`.
+> **Readiness Gate**: Use Option B / Jira / Teamwork QA handover ONLY when remote preview/staging is verified (`VERDICT: READY / PASS`). While `PRE-CHECK PASS` awaits PR merge/deploy, use Option A ([`template_pr_handoff_option_a.md`](template_pr_handoff_option_a.md)) — **except MR Dedicate** (always outputs ONLY `evidence/changelog/qa_handover.md`).
+> **Quality Guardrails** (validated by `lint_handover.py`):
+> - Polite concise English, zero emojis, zero internal CLI logs or console JS snippets (recommend **Dataslayer** / **Datalayer Checker** Chrome extension for tracking), zero local file paths, zero meta-labels like `(AC 1)` or `(Based on QA Checklist)`.
+> - Double line breaks (`\n\n`) between blocks; direct URLs meeting preconditions (never "visit any page").
+> - Omit `Scope & Implementation` by default unless scope was ambiguous or requested.
+> - **Restrained Bolding**: Bold only major headers (`**Test Scenarios & Steps:**`, `**Action Required...:**`) and scenario titles; NEVER bold field labels (`Link:`, `Step 1:`, `Expected:`, `Preview Link:`); avoid excessive backticks in Jira prose.
+> - **Client Action Timing**: Use `**Action Required After Deploy to Live:**` for Theme Editor / `templates/*.json` settings overwritten by theme deploy; use `**Action Required Before Go-Live:**` for store-level metafields, product tags, 3rd-party apps, or API keys.
+> - **ClickUp Vietnamese Salutations**: Follow `config.json -> clickup.member_salutations` (`chị`/`em`: `Diu Tran`; `anh`/`em`: `Simon`, `thanhnc`, `Jimmy`, `Nguyen Quang Hien`; `em`/`anh`: `Hazel`, `Lê Quốc Huy`, `Phương Anh Ngô`, `Đặng Hoàng Đức` and default) with native `@Name` mentions.
+
+## Tracker Auto-Detection (`tasks/<TASK_ID>/`)
+- **MR Dedicate** (`[JiraMR]` in title/`00_clickup_ticket.md`, list `MR Resouce allocate`, or `moustacherepublic` in `AGENTS.md`): Output **ONLY** `evidence/changelog/qa_handover.md` using **Template A (Jira)**; omit `handover.md`, `in_progress.md`, `internal_code_review.md`, and internal ClickUp status transitions.
+- **Jira** (`00_jira_ticket.md` or prefix key like `JAMK-450`): Use **Template A**.
+- **Teamwork** (`00_teamwork_ticket.md` or numeric ID): Stage 1 (PR ready, pre-deploy) -> **Template B (Teamwork TL)**; Stage 2 (deployed to Staging) -> **Template C (Teamwork QA)**.
+- **QA Re-open / Failed Points Reply**: Use **Template D (`Point X`)** regardless of tracker.
 
 ---
 
-Hi team,
+## Template A: Jira / Direct Staging QA Handover
 
-The updates for `<TASK_ID>` are now available on the preview environment for testing.
+```markdown
+Hi @[QA_Name],
 
-### Summary of Changes
-- Implemented `<Feature name / concise user benefit>`.
-- Root cause (for bug fixes): `<Single root cause in plain English — no internal technical jargon>`.
+This task is ready for QA on [Theme Name / Environment Name] (Theme ID: [Theme ID / URL]).
 
-### Test URLs & Preconditions
-- Preview URL: `<Exact preview URL with theme ID / bypass token>`
-- Sample Test Products / Scenarios:
-  - `<Product A URL>` (Meets precondition: has multiple variants and active inventory)
-  - `<Product B URL>` (Edge case: single variant, sale badge)
+Preview Link: [Direct preview link]
 
-### Step-by-Step Testing Guide
-- Step 1: Open `<Preview URL>` in your browser (tested across Mobile and Desktop).
-- Step 2: Navigate to `<Target page / product>`.
-- Step 3: `<Observable user action, e.g. click 'Add to Cart', select variant, or toggle filter>`.
-- Step 4: Verify that `<Expected visual outcome, e.g. drawer opens smoothly displaying updated pricing>`.
-- For Telemetry / Tracking Tasks (if applicable):
-  - Open the **Dataslayer** or **Omnibug** browser extension tab in DevTools.
-  - Trigger the user action and verify the event `<event_name>` is recorded with parameter `<param_name>: <expected_value>` without page errors.
+**Test Scenarios & Steps:**
 
-### Action Required from Client (if applicable)
-- Admin / Metafield Configuration: `<Exact step-by-step instructions for Merchant/Admin in Shopify/CMS admin>`.
-- Third-Party App / Tag Activation: `<External configuration needed outside dev scope to activate in live environment>`.
+- **Scenario 1: [Name of Main Flow]**
+  - Link: [Direct Test Link with theme_id/preconditions]
+  - Step 1: [Concrete user action]
+  - Step 2: [Concrete user action]
+  - Expected: [Observable end-user outcome]
 
-Please review and let us know if any further adjustments are required.
+- **Scenario 2: [Name of Edge Case / Empty / Out-of-Stock]**
+  - Link: [Direct Test Link]
+  - Step 1: [Concrete user action]
+  - Expected: [Observable end-user outcome]
+
+- **Scenario 3: [Regression Check]**
+  - Link: [Direct Test Link to adjacent unaffected flow]
+  - Step 1: [Standard existing action]
+  - Expected: [Works as before without regression]
+
+**Action Required Before Go-Live:** (or **Action Required After Deploy to Live:** — omit if none)
+- [Exact Admin/metafield/app/Theme Editor configuration needed].
+
+Please help review.
+Thanks!
+```
+
+---
+
+## Template B: Teamwork TL Review & Merge PR (Pre-Deploy)
+
+```markdown
+Hi @[TL_Name], this ticket is ready for review.
+
+Changelog:
+- Progress: 100%
+- Git branch: [branch-name]
+- PR to Staging: [PR Link]
+
+Deployment Note:
+- [Concise logic / root cause / edge-case summary].
 
 Thanks!
+```
+
+---
+
+## Template C: Teamwork QA Handover (Post-Deploy Staging)
+
+```markdown
+Hi @[QA_Name],
+
+This ticket has been deployed to Staging and is ready for QA.
+
+Changelog:
+- Progress: 100%
+- Git branch: [branch-name]
+- PR: [PR Link]
+
+Environment: Staging
+- Store URL: [https://store-staging-url/]
+- Direct Page: [Direct Test Link with sample product]
+
+**Test Scenarios & Steps:**
+
+- **Scenario 1: [Main Flow]**
+  - Step: [Action step]
+  - Expected: [Expected outcome]
+
+- **Scenario 2: [Edge Case / Regression]**
+  - Step: [Action step]
+  - Expected: [Expected outcome]
+
+Please help review.
+Thanks!
+```
+
+---
+
+## Template D: QA Feedback / Bug Retest Reply (Strict `**Point X**` Rule)
+> Bold **ONLY** `**Point X**`. All other text (titles, quoted QA feedback, `Link:`, `Status:`, `Update:`) MUST remain unbolded plain text, with 2-space indented sub-bullets and blank lines between points.
+
+```markdown
+Hi @[QA_Name],
+
+Please refer to the updates below regarding the [N] failed test cases on [Theme Name / Environment Name] (Theme ID: [Theme ID]):
+
+- **Point 1**: [Test Case Name] ("[QA's exact quoted issue]")
+  - Link: [Direct Test Link with preconditions]
+  - Status: Fixed.
+  - Update: [Concise explanation of fix and expected behavior].
+
+- **Point 2**: [Test Case Name] ("[QA's exact quoted issue]")
+  - Link: [Direct Test Link with preconditions]
+  - Status: Fixed.
+  - Update: [Concise explanation of fix and expected behavior].
+
+Please help retest these items. Thank you!
+```

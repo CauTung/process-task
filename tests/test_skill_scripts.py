@@ -1079,6 +1079,39 @@ class TestProcessTaskSkill(unittest.TestCase):
             raw_bytes = sh_file.read_bytes()
             self.assertNotIn(b"\r\n", raw_bytes, f"CRLF detected in shell script: {sh_file}")
 
+    def test_tasks_index_auto_generated_by_init_and_handover(self):
+        pt = str(SKILL_ROOT / "scripts" / "pt.py")
+        with tempfile.TemporaryDirectory(prefix="pt_test_idx_") as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            run_tool(["git", "init", "-q"], cwd=str(repo))
+            (repo / "AGENTS.md").write_text("# Agents\n", encoding="utf-8")
+
+            r_init = run_tool([sys.executable, pt, "init", "DEMO-901", "--repo", str(repo), "--json"], cwd=str(repo))
+            self.assertEqual(r_init.returncode, 0, r_init.stderr)
+            payload = json.loads(r_init.stdout)
+            idx_path = repo / "tasks" / "_index.md"
+            self.assertTrue(idx_path.is_file(), "pt.py init must auto-generate tasks/_index.md")
+            self.assertEqual(payload.get("tasks_index"), str(idx_path))
+            self.assertIn("DEMO-901", idx_path.read_text(encoding="utf-8"))
+
+            # Populate 02 affected files & 03 Next Action, then refresh via handover
+            tdir = repo / "tasks" / "DEMO-901"
+            (tdir / "01_requirement.md").write_text("# Req\n- **Status**: IN PROGRESS\n", encoding="utf-8")
+            (tdir / "02_analysis_and_estimation.md").write_text(
+                "# Analysis\n- **Expected Branch**: `feat/DEMO-901`\n## 2. Affected Files\n- `src/cart.ts`\n",
+                encoding="utf-8",
+            )
+            (tdir / "03_verification_and_handover.md").write_text(
+                "# Verification\n- **Overall Verdict**: VERDICT: PRE-CHECK PASS — LOCAL VERIFIED; AWAITING PR MERGE & CI/CD DEPLOY\n- **Next Action**: Merge PR and verify staging URL\n",
+                encoding="utf-8",
+            )
+            run_tool([sys.executable, pt, "handover", "DEMO-901", "--repo", str(repo)], cwd=str(repo))
+            idx_text = idx_path.read_text(encoding="utf-8")
+            self.assertIn("`feat/DEMO-901`", idx_text)
+            self.assertIn("`src/cart.ts`", idx_text)
+            self.assertIn("Merge PR and verify staging URL", idx_text)
+
 
 if __name__ == "__main__":
     unittest.main()
