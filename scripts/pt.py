@@ -447,7 +447,9 @@ def _extract_task_index_row(task_path):
     status = "INIT"
     m_st = re.search(r"^\s*[-*]?\s*\*{0,2}(?:Status|Trạng thái)\*{0,2}\s*:\s*([^\n]+)", txt01, re.IGNORECASE | re.MULTILINE)
     if m_st:
-        status = m_st.group(1).strip().strip("`*").strip()
+        cand_st = m_st.group(1).strip().strip("`*").strip()
+        if cand_st and not cand_st.startswith(("[", "<")):
+            status = cand_st
 
     verdict = ""
     m_v = re.search(r"VERDICT:\s*([^\n`]+)", txt03, re.IGNORECASE)
@@ -469,7 +471,7 @@ def _extract_task_index_row(task_path):
         m_aff = re.search(r"(?:##\s*2\.|Affected Files|Modified Files|Files to Modify)(.*?)(?=\n##\s|\Z)", txt02, re.IGNORECASE | re.DOTALL)
         scan_area = m_aff.group(1) if m_aff else txt02
         for fp in re.findall(r"`([A-Za-z0-9_.\-/]+\.[A-Za-z0-9]{1,8})`", scan_area):
-            if fp.startswith(("tasks/", "evidence/", "http")) or fp.endswith((".md", ".png", ".jpg")):
+            if fp.startswith(("tasks/", "evidence/", "http", "path/to/")) or fp.endswith((".md", ".png", ".jpg")):
                 continue
             if fp not in affected:
                 affected.append(fp)
@@ -479,7 +481,7 @@ def _extract_task_index_row(task_path):
     next_action = ""
     m_na = re.search(r"^\s*[-*]?\s*\*{0,2}Next Action\*{0,2}\s*:\s*([^\n]+)", txt03, re.IGNORECASE | re.MULTILINE)
     if m_na:
-        cand_na = m_na.group(1).strip()
+        cand_na = m_na.group(1).strip().strip("`").strip()
         if cand_na and not cand_na.startswith("<"):
             next_action = cand_na
     if not next_action:
@@ -666,12 +668,28 @@ def cmd_init(args):
     return 0 if sc_res.returncode == 0 else sc_res.returncode
 
 
+def ensure_verification_doc(task_dir):
+    """Lazily create 03_verification_and_handover.md on Phase C entry if missing."""
+    p03 = os.path.join(task_dir, "03_verification_and_handover.md")
+    if os.path.isfile(p03):
+        return False
+    is_epic = os.path.isdir(os.path.join(task_dir, "subtasks"))
+    tpl_name = "template_03_epic_verification.md" if is_epic else "template_03_verification.md"
+    tpl_path = os.path.join(SKILL_ROOT, "resources", "templates", "canonical", tpl_name)
+    if not os.path.isfile(tpl_path):
+        return False
+    shutil.copy2(tpl_path, p03)
+    print(f"[Phase C] Created {p03} from {tpl_name}")
+    return True
+
+
 def cmd_check_local(args):
     task_dir = resolve_task_dir(args.task, repo_hint=args.repo)
     repo_dirs = resolve_repo_dirs(task_dir, args.repo)
     if not os.path.isdir(task_dir):
         print(f"Error: Task directory not found: {task_dir}", file=sys.stderr)
         return 1
+    ensure_verification_doc(task_dir)
 
     os.makedirs(get_probes_dir(task_dir), exist_ok=True)
     all_ok = True
@@ -747,6 +765,7 @@ def cmd_check_ui(args):
     if not os.path.isdir(task_dir):
         print(f"Error: Task directory not found: {task_dir}", file=sys.stderr)
         return 1
+    ensure_verification_doc(task_dir)
 
     probes_dir = get_probes_dir(task_dir)
     shots_dir = os.path.join(task_dir, "evidence", "screenshots")
@@ -1071,6 +1090,7 @@ def cmd_check_perf(args):
     if not os.path.isdir(task_dir):
         print(f"Error: Task directory not found: {task_dir}", file=sys.stderr)
         return 1
+    ensure_verification_doc(task_dir)
     probes_dir = get_probes_dir(task_dir)
     os.makedirs(probes_dir, exist_ok=True)
     out_path = os.path.join(probes_dir, f"perf_receipt_{args.label}.json")
@@ -1140,6 +1160,7 @@ def cmd_check_api(args):
     if not os.path.isdir(task_dir):
         print(f"Error: Task directory not found: {task_dir}", file=sys.stderr)
         return 1
+    ensure_verification_doc(task_dir)
     probes_dir = get_probes_dir(task_dir)
     os.makedirs(probes_dir, exist_ok=True)
 
@@ -1228,6 +1249,7 @@ def cmd_check_db(args):
     if not os.path.isdir(task_dir):
         print(f"Error: Task directory not found: {task_dir}", file=sys.stderr)
         return 1
+    ensure_verification_doc(task_dir)
     probes_dir = get_probes_dir(task_dir)
     os.makedirs(probes_dir, exist_ok=True)
     out_path = os.path.join(probes_dir, f"db_receipt_{args.label}.json")

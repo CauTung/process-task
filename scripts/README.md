@@ -84,7 +84,7 @@ Orchestration of canonical task files (`01`, `02`, `03`), project discovery, Doc
 - [`detect_toolchain.py`](governance/detect_toolchain.py): Instantly detects framework (Shopify, BigCommerce, Next.js, Nuxt, Laravel, etc.), package manager, recommended build/lint/test commands, and deploy archetypes in $<15\text{ms}$.
 - [`audit_task_health.py`](governance/audit_task_health.py): Evaluates task completion, canonical file hygiene, evidence veracity, and status synchronization.
 - [`lint_handover.py`](governance/lint_handover.py): Validates QA/Client handover comments against skill conventions (zero emoji, non-technical steps, specific test links, action required blocks).
-- [`scaffold_task.sh`](governance/scaffold_task.sh): Bootstraps task directory tree and canonical templates (`01_requirement.md`, `02_analysis_and_estimation.md`, `03_verification_and_handover.md`).
+- [`scaffold_task.sh`](governance/scaffold_task.sh): Bootstraps task directory tree and Phase A–B canonical templates (`01_requirement.md`, `02_analysis_and_estimation.md`; `03_verification_and_handover.md` is created lazily on Phase C `pt.py check-*` or via `--with-03`).
 - [`triage_feedback.py`](governance/triage_feedback.py): Ingests stakeholder feedback items and generates structured Delta Plans conforming to `schemas/feedback_ledger.schema.json`.
 
 ### 9. Schemas, Config & Presets

@@ -65,7 +65,25 @@ def extract_handover_comment(target_path):
     return None, None
 
 
-def lint_comment(text):
+def find_sibling_03(source_file):
+    if not source_file:
+        return None
+    abs_src = os.path.abspath(source_file)
+    if os.path.basename(abs_src) == "03_verification_and_handover.md":
+        return abs_src if os.path.isfile(abs_src) else None
+    cur = os.path.dirname(abs_src)
+    for _ in range(4):
+        cand = os.path.join(cur, "03_verification_and_handover.md")
+        if os.path.isfile(cand):
+            return cand
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    return None
+
+
+def lint_comment(text, doc_03_text=None):
     issues = []
 
     # 1. Emoji check
@@ -171,6 +189,22 @@ def lint_comment(text):
                 "message": f"Found forbidden internal identity term `{m.group(0)}` (configured in `forbidden_identity_terms`). Replace with neutral test identity before posting to client/QA."
             })
 
+    # 8. Unverified / [Needs Human Check] AC Disclosure Gate
+    if doc_03_text and re.search(r"^\s*-\s*\[\s*\]\s*.*NEEDS HUMAN CHECK", doc_03_text, re.IGNORECASE | re.MULTILINE):
+        has_unverified_disclosure = bool(
+            re.search(
+                r"needs\s+(?:qa|client|qa\s*\/\s*client|client\s*\/\s*qa)\s+(?:verification|check)|not\s+tested\s+by\s+dev",
+                text,
+                re.IGNORECASE,
+            )
+        )
+        if not has_unverified_disclosure:
+            issues.append({
+                "severity": "FAIL",
+                "rule": "UNVERIFIED_SCENARIO_DISCLOSURE_MISSING",
+                "message": "03_verification_and_handover.md still has unchecked NEEDS HUMAN CHECK items. Move any unverified flows out of 'Test Scenarios & Steps:' into 'Needs QA / Client Verification (Not Tested by Dev):' instead of presenting them as verified test scenarios."
+            })
+
     return issues
 
 
@@ -187,7 +221,13 @@ def main():
         print(f"Error: Could not locate Section 5 handover comment in {target}", file=sys.stderr)
         sys.exit(1)
 
-    issues = lint_handover(text) if "lint_handover" in globals() else lint_comment(text)
+    doc_03_text = None
+    sibling_03 = find_sibling_03(source_file)
+    if sibling_03:
+        with open(sibling_03, "r", encoding="utf-8") as f:
+            doc_03_text = f.read()
+
+    issues = lint_handover(text) if "lint_handover" in globals() else lint_comment(text, doc_03_text=doc_03_text)
     fails = [i for i in issues if i["severity"] == "FAIL"]
     warnings = [i for i in issues if i["severity"] == "WARNING"]
 

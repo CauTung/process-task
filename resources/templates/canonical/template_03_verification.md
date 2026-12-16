@@ -64,6 +64,9 @@ This task is ready for QA on `<Environment / Theme Name>` (`<Theme ID / URL>`).
   - Step 1: `<Concrete user action>`
   - Expected: `<Observable end-user outcome>`
 
+**Needs QA / Client Verification (Not Tested by Dev):** *(omit if all scenarios were dev-verified)*
+- **<Unverified Flow>**: Dev could not verify `<reason>`. Please verify `<expected outcome>`.
+
 ---
 
 ## 6. Project Memory & Closure Checklist

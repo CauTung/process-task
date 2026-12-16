@@ -66,12 +66,17 @@ class TestProcessTaskSkill(unittest.TestCase):
             script = str(SKILL_ROOT / "scripts" / "governance" / "scaffold_task.sh")
             r_std = run_tool([resolve_bash(), script, f"{tmp}/STD-1"])
             self.assertEqual(r_std.returncode, 0, r_std.stderr)
-            for fn in ("01_requirement.md", "02_analysis_and_estimation.md", "03_verification_and_handover.md"):
+            for fn in ("01_requirement.md", "02_analysis_and_estimation.md"):
                 self.assertTrue((Path(tmp) / "STD-1" / fn).exists())
+            self.assertFalse((Path(tmp) / "STD-1" / "03_verification_and_handover.md").exists())
             self.assertTrue((Path(tmp) / "STD-1" / "evidence" / ".probes").is_dir())
             self.assertFalse((Path(tmp) / "STD-1" / "evidence" / "attempts").exists())
 
-            r_et = run_tool([resolve_bash(), script, f"{tmp}/ET-1", "--et-only"])
+            r_std_03 = run_tool([resolve_bash(), script, f"{tmp}/STD-1", "--with-03"])
+            self.assertEqual(r_std_03.returncode, 0, r_std_03.stderr)
+            self.assertTrue((Path(tmp) / "STD-1" / "03_verification_and_handover.md").exists())
+
+            r_et = run_tool([resolve_bash(), script, f"{tmp}/ET-1", "--et-only", "--with-03"])
             self.assertEqual(r_et.returncode, 0, r_et.stderr)
             self.assertTrue((Path(tmp) / "ET-1" / "01_requirement.md").exists())
             self.assertTrue((Path(tmp) / "ET-1" / "02_analysis_and_estimation.md").exists())
@@ -80,6 +85,11 @@ class TestProcessTaskSkill(unittest.TestCase):
             r_epic = run_tool([resolve_bash(), script, f"{tmp}/EPIC-1", "--epic"])
             self.assertEqual(r_epic.returncode, 0, r_epic.stderr)
             self.assertTrue((Path(tmp) / "EPIC-1" / "subtasks").is_dir())
+            self.assertFalse((Path(tmp) / "EPIC-1" / "03_verification_and_handover.md").exists())
+
+            r_epic_03 = run_tool([resolve_bash(), script, f"{tmp}/EPIC-1", "--epic", "--with-03"])
+            self.assertEqual(r_epic_03.returncode, 0, r_epic_03.stderr)
+            self.assertIn("(Epic Aggregated)", (Path(tmp) / "EPIC-1" / "03_verification_and_handover.md").read_text(encoding="utf-8"))
 
     def test_audit_task_health_formats_and_hygiene(self):
         with tempfile.TemporaryDirectory(prefix="pt_test_health_") as tmp:
@@ -883,7 +893,13 @@ class TestProcessTaskSkill(unittest.TestCase):
             self.assertEqual(res_init.returncode, 0, res_init.stderr)
             self.assertEqual(Path(json.loads(res_init.stdout)["task_dir"]).resolve(), tdir.resolve())
 
-            # 2. Scaffolded template_03 defaults to clean NOT STARTED (no multi-verdict placeholder)
+            # 2. Phase C check-* lazily creates template_03 with clean NOT STARTED (no multi-verdict placeholder)
+            self.assertFalse((tdir / "03_verification_and_handover.md").exists())
+            res_c = subprocess.run(
+                [sys.executable, pt, "check-perf", "PORT-7", "--repo", str(proj), "--cmd", f"{sys.executable} -c \"pass\"", "--runs", "2", "--warmup", "0"],
+                cwd=tmp, env=env, text=True, capture_output=True,
+            )
+            self.assertEqual(res_c.returncode, 0, res_c.stdout + res_c.stderr)
             t03_txt = (tdir / "03_verification_and_handover.md").read_text(encoding="utf-8")
             self.assertIn("VERDICT: NOT STARTED", t03_txt)
             # Inject unreplaced placeholder verdict -> audit_task_health MUST flag it
@@ -1111,6 +1127,66 @@ class TestProcessTaskSkill(unittest.TestCase):
             self.assertIn("`feat/DEMO-901`", idx_text)
             self.assertIn("`src/cart.ts`", idx_text)
             self.assertIn("Merge PR and verify staging URL", idx_text)
+
+    def test_lazy_03_creation_and_index_placeholder_guard(self):
+        pt = str(SKILL_ROOT / "scripts" / "pt.py")
+        sys.path.insert(0, str(SKILL_ROOT / "scripts"))
+        import pt as pt_mod
+
+        with tempfile.TemporaryDirectory(prefix="pt_test_lazy03_") as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            run_tool(["git", "init", "-q", "-b", "main"], cwd=str(repo))
+            run_tool(["git", "config", "user.email", "t@e.com"], cwd=str(repo))
+            run_tool(["git", "config", "user.name", "T"], cwd=str(repo))
+            (repo / "README.md").write_text("hi\n", encoding="utf-8")
+            run_tool(["git", "add", "."], cwd=str(repo))
+            run_tool(["git", "commit", "-q", "-m", "init"], cwd=str(repo))
+
+            env = {**os.environ, "PT_DISABLE_ARCHIVE": "1"}
+            r_init = subprocess.run([sys.executable, pt, "init", "LAZY-1", "--repo", str(repo), "--json"], env=env, text=True, capture_output=True)
+            self.assertEqual(r_init.returncode, 0, r_init.stderr)
+            tdir = repo / "tasks" / "LAZY-1"
+            self.assertTrue((tdir / "01_requirement.md").is_file())
+            self.assertTrue((tdir / "02_analysis_and_estimation.md").is_file())
+            self.assertFalse((tdir / "03_verification_and_handover.md").exists())
+
+            # Running Phase C check-local lazily creates 03_verification_and_handover.md and preserves custom edits thereafter
+            r_loc = subprocess.run([sys.executable, pt, "check-local", "LAZY-1", "--repo", str(repo)], env=env, text=True, capture_output=True)
+            self.assertEqual(r_loc.returncode, 0, r_loc.stdout + r_loc.stderr)
+            p03 = tdir / "03_verification_and_handover.md"
+            self.assertTrue(p03.is_file())
+            p03.write_text("# Custom 03\n- **Overall Verdict**: VERDICT: READY / PASS\n", encoding="utf-8")
+            subprocess.run([sys.executable, pt, "check-local", "LAZY-1", "--repo", str(repo)], env=env, text=True, capture_output=True)
+            self.assertIn("# Custom 03", p03.read_text(encoding="utf-8"))
+
+            # Epic check-perf lazily creates epic template_03
+            r_ep = subprocess.run([sys.executable, pt, "init", "EPIC-2", "--epic", "--repo", str(repo)], env=env, text=True, capture_output=True)
+            self.assertEqual(r_ep.returncode, 0, r_ep.stderr)
+            ep_dir = repo / "tasks" / "EPIC-2"
+            self.assertFalse((ep_dir / "03_verification_and_handover.md").exists())
+            r_ep_c = subprocess.run(
+                [sys.executable, pt, "check-perf", "EPIC-2", "--repo", str(repo), "--cmd", f"{sys.executable} -c \"pass\"", "--runs", "2", "--warmup", "0"],
+                env=env, text=True, capture_output=True,
+            )
+            self.assertEqual(r_ep_c.returncode, 0, r_ep_c.stdout + r_ep_c.stderr)
+            self.assertIn("(Epic Aggregated)", (ep_dir / "03_verification_and_handover.md").read_text(encoding="utf-8"))
+
+            # Placeholder guard in _extract_task_index_row ignores template placeholders
+            ph_dir = repo / "tasks" / "PH-1"
+            ph_dir.mkdir(parents=True)
+            (ph_dir / "01_requirement.md").write_text("- **Status**: [IN PROGRESS | COMPLETED]\n", encoding="utf-8")
+            (ph_dir / "02_analysis_and_estimation.md").write_text("## 2. Expected File Changes\n- `path/to/file1.ext`\n", encoding="utf-8")
+            (ph_dir / "03_verification_and_handover.md").write_text(
+                "- **Overall Verdict**: VERDICT: NOT STARTED\n- **Next Action**: `<Single concrete next step>`\n",
+                encoding="utf-8",
+            )
+            row = pt_mod._extract_task_index_row(str(ph_dir))
+            self.assertEqual(row["status"], "NOT STARTED")
+            self.assertEqual(row["files"], "-")
+            self.assertEqual(row["next_action"], "Approve 02 -> Code -> check-local")
+            (ph_dir / "03_verification_and_handover.md").unlink()
+            self.assertEqual(pt_mod._extract_task_index_row(str(ph_dir))["status"], "INIT")
 
 
 if __name__ == "__main__":

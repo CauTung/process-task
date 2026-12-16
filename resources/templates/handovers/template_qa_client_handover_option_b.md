@@ -4,6 +4,7 @@
 > **Quality Guardrails** (validated by `lint_handover.py`):
 > - Polite concise English, zero emojis, zero internal CLI logs or console JS snippets (recommend **Dataslayer** / **Datalayer Checker** Chrome extension for tracking), zero local file paths, zero meta-labels like `(AC 1)` or `(Based on QA Checklist)`.
 > - Double line breaks (`\n\n`) between blocks; direct URLs meeting preconditions (never "visit any page").
+> - **Verified-Only Scenarios (Zero Unverified Claims)**: List under `**Test Scenarios & Steps:**` ONLY scenarios that dev actually executed and verified on the target environment (`[x] PASS` in `03_verification_and_handover.md`). NEVER place `[Needs Human Check]`, credential-blocked, or unverified flows as normal test scenarios — move them into `**Needs QA / Client Verification (Not Tested by Dev):**` stating clearly why dev could not test them and what QA/Client needs to verify.
 > - Omit `Scope & Implementation` by default unless scope was ambiguous or requested.
 > - **Restrained Bolding**: Bold only major headers (`**Test Scenarios & Steps:**`, `**Action Required...:**`) and scenario titles; NEVER bold field labels (`Link:`, `Step 1:`, `Expected:`, `Preview Link:`); avoid excessive backticks in Jira prose.
 > - **Client Action Timing**: Use `**Action Required After Deploy to Live:**` for Theme Editor / `templates/*.json` settings overwritten by theme deploy; use `**Action Required Before Go-Live:**` for store-level metafields, product tags, 3rd-party apps, or API keys.
@@ -43,6 +44,9 @@ Preview Link: [Direct preview link]
   - Link: [Direct Test Link to adjacent unaffected flow]
   - Step 1: [Standard existing action]
   - Expected: [Works as before without regression]
+
+**Needs QA / Client Verification (Not Tested by Dev):** (omit if all scenarios were dev-verified)
+- **[Unverified Flow / Account-Gated Check]**: Dev could not verify [reason, e.g., missing Gold/Diamond loyalty test account]. Please test on [Direct Link] and confirm [expected behaviour].
 
 **Action Required Before Go-Live:** (or **Action Required After Deploy to Live:** — omit if none)
 - [Exact Admin/metafield/app/Theme Editor configuration needed].
@@ -96,6 +100,9 @@ Environment: Staging
 - **Scenario 2: [Edge Case / Regression]**
   - Step: [Action step]
   - Expected: [Expected outcome]
+
+**Needs QA / Client Verification (Not Tested by Dev):** (omit if all scenarios were dev-verified)
+- **[Unverified Flow]**: Dev could not verify [reason]. Please verify [expected outcome].
 
 Please help review.
 Thanks!

@@ -200,7 +200,10 @@ process-task/
 │   ├── code_hygiene_conventions.md
 │   ├── epic_decomposition.md
 │   ├── three_lens_heuristics.md
-│   ├── two_gate_review.md
+│   ├── two_gate_review.md              # Index → gate1_plan_review / gate2_code_review / debug_protocol
+│   ├── gate1_plan_review.md
+│   ├── gate2_code_review.md
+│   ├── debug_protocol.md
 │   └── verification_matrix.md
 ├── resources/
 │   ├── README.md

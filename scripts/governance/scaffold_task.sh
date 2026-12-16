@@ -2,7 +2,7 @@
 # ==============================================================================
 # scaffold_task.sh - Process Task Scaffolding Helper
 # Part of process-task skill (Antigravity Customization)
-# Usage: ./scripts/governance/scaffold_task.sh <TASK_DIR_OR_ID> [--epic]
+# Usage: ./scripts/governance/scaffold_task.sh <TASK_DIR_OR_ID> [--epic] [--et-only] [--with-03]
 # ==============================================================================
 
 set -euo pipefail
@@ -12,20 +12,23 @@ SKILL_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 RESOURCES_DIR="$SKILL_ROOT/resources/templates/canonical"
 
 if [ $# -lt 1 ]; then
-    echo "Usage: $0 <TASK_ID_OR_PATH> [--epic] [--et-only]"
+    echo "Usage: $0 <TASK_ID_OR_PATH> [--epic] [--et-only] [--with-03]"
     echo "Example: $0 TASK-1024"
     echo "Example: $0 tasks/TASK-1024 --epic"
     echo "Example: $0 tasks/TASK-1024 --et-only"
+    echo "Example: $0 tasks/TASK-1024 --with-03"
     exit 1
 fi
 
 TARGET_INPUT=""
 IS_EPIC=false
 IS_ET_ONLY=false
+WITH_03=false
 for arg in "$@"; do
     case "$arg" in
         --epic) IS_EPIC=true ;;
         --et-only) IS_ET_ONLY=true ;;
+        --with-03) WITH_03=true ;;
         *) [ -z "$TARGET_INPUT" ] && TARGET_INPUT="$arg" ;;
     esac
 done
@@ -76,13 +79,13 @@ copy_template_if_missing() {
 if [ "$IS_EPIC" = true ]; then
     copy_template_if_missing "$RESOURCES_DIR/template_01_epic_requirement.md" "$TASK_DIR/01_requirement.md"
     copy_template_if_missing "$RESOURCES_DIR/template_02_epic_analysis.md" "$TASK_DIR/02_analysis_and_estimation.md"
-    if [ "$IS_ET_ONLY" = false ]; then
+    if [ "$WITH_03" = true ] && [ "$IS_ET_ONLY" = false ]; then
         copy_template_if_missing "$RESOURCES_DIR/template_03_epic_verification.md" "$TASK_DIR/03_verification_and_handover.md"
     fi
 else
     copy_template_if_missing "$RESOURCES_DIR/template_01_requirement.md" "$TASK_DIR/01_requirement.md"
     copy_template_if_missing "$RESOURCES_DIR/template_02_analysis.md" "$TASK_DIR/02_analysis_and_estimation.md"
-    if [ "$IS_ET_ONLY" = false ]; then
+    if [ "$WITH_03" = true ] && [ "$IS_ET_ONLY" = false ]; then
         copy_template_if_missing "$RESOURCES_DIR/template_03_verification.md" "$TASK_DIR/03_verification_and_handover.md"
     fi
 fi
