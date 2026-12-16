@@ -11,6 +11,8 @@
 #   pt.py check-db <TASK_ID_OR_PATH> [OPTIONS]
 #   pt.py handover <TASK_ID_OR_PATH> [--out FILE]
 #   pt.py restore <TASK_ID_OR_PATH> [--repo DIR] [--force]
+#   pt.py stats [--days N] [--json]
+#   pt.py doctor [--json]
 # ==============================================================================
 
 import argparse
@@ -62,11 +64,16 @@ def resolve_bash():
 
 
 def load_local_config():
-    """Load optional machine-local overrides (gitignored config/local.json or ~/.config/process-task/local.json)."""
-    for cand in (
+    """Load optional machine-local overrides (PT_LOCAL_CONFIG, gitignored config/local.json, or ~/.config/process-task/local.json)."""
+    candidates = []
+    env_cfg = os.environ.get("PT_LOCAL_CONFIG", "").strip()
+    if env_cfg:
+        candidates.append(os.path.expanduser(env_cfg))
+    candidates.extend([
         os.path.join(SKILL_ROOT, "config", "local.json"),
         os.path.expanduser("~/.config/process-task/local.json"),
-    ):
+    ])
+    for cand in candidates:
         if os.path.isfile(cand):
             try:
                 data = json.loads(_read_text(cand))
@@ -922,42 +929,61 @@ def cmd_check_ui(args):
     return 0 if (br.returncode == 0 and oracle_rc == 0) else 1
 
 
-def is_mr_project_task(task_dir, repo_dir=None):
-    """Detect Moustache Republic (MR) dedicate project tasks from ticket metadata or workspace AGENTS/CLAUDE docs."""
-    ticket_markers = (
-        "[jiramr]",
-        "mr resouce allocate",
-        "mr resource allocate",
-        "901820271605",
-        "\"resource allocate\"",
-    )
-    for fn in ("00_clickup_ticket.md", "raw_data.json"):
-        fp = os.path.join(task_dir, fn)
-        if os.path.isfile(fp):
-            try:
-                low = _read_text(fp, errors="ignore", limit=32768).lower()
-                if any(m in low for m in ticket_markers):
-                    return True
-            except Exception:
-                pass
+def get_qa_only_handover_config():
+    """Resolve optional QA-only handover profile markers from config/local.json or PT_QA_ONLY_MARKERS."""
+    cfg = load_local_config()
+    qa_cfg = cfg.get("qa_only_handover") if isinstance(cfg.get("qa_only_handover"), dict) else {}
+    ticket_markers = [str(m).strip().lower() for m in (qa_cfg.get("ticket_markers") or []) if str(m).strip()]
+    ws_markers = [str(m).strip().lower() for m in (qa_cfg.get("workspace_markers") or []) if str(m).strip()]
+    env_markers = os.environ.get("PT_QA_ONLY_MARKERS", "").strip()
+    if env_markers:
+        extra = [m.strip().lower() for m in env_markers.split(",") if m.strip()]
+        ticket_markers = list(dict.fromkeys(ticket_markers + extra))
+        ws_markers = list(dict.fromkeys(ws_markers + extra))
+    filename = str(qa_cfg.get("filename") or "qa_handover.md").strip() or "qa_handover.md"
+    return {"filename": filename, "ticket_markers": ticket_markers, "workspace_markers": ws_markers}
 
-    roots = []
-    inferred = infer_repo_dir(task_dir, None)
-    for cand in (inferred, repo_dir):
-        if cand and cand not in roots:
-            roots.append(cand)
-    ws_markers = ("moustacherepublic", "moustache republic", "[jiramr]")
-    for root in roots:
-        for doc in ("AGENTS.md", "CLAUDE.md"):
-            fp = os.path.join(root, doc)
+
+def is_qa_only_handover_task(task_dir, repo_dir=None):
+    """Detect QA-only client handover profile tasks via markers configured in config/local.json or PT_QA_ONLY_MARKERS."""
+    qa_cfg = get_qa_only_handover_config()
+    ticket_markers = qa_cfg["ticket_markers"]
+    ws_markers = qa_cfg["workspace_markers"]
+    if not ticket_markers and not ws_markers:
+        return False
+
+    if ticket_markers:
+        for fn in ("00_clickup_ticket.md", "00_jira_ticket.md", "raw_data.json"):
+            fp = os.path.join(task_dir, fn)
             if os.path.isfile(fp):
                 try:
                     low = _read_text(fp, errors="ignore", limit=32768).lower()
-                    if any(m in low for m in ws_markers):
+                    if any(m in low for m in ticket_markers):
                         return True
                 except Exception:
                     pass
+
+    if ws_markers:
+        roots = []
+        inferred = infer_repo_dir(task_dir, None)
+        for cand in (inferred, repo_dir):
+            if cand and cand not in roots:
+                roots.append(cand)
+        for root in roots:
+            for doc in ("AGENTS.md", "CLAUDE.md"):
+                fp = os.path.join(root, doc)
+                if os.path.isfile(fp):
+                    try:
+                        low = _read_text(fp, errors="ignore", limit=32768).lower()
+                        if any(m in low for m in ws_markers):
+                            return True
+                    except Exception:
+                        pass
     return False
+
+
+# Backward-compatible alias
+is_mr_project_task = is_qa_only_handover_task
 
 
 def extract_handover_block(task_dir, is_mr=False):
@@ -1000,9 +1026,10 @@ def cmd_handover(args):
         print(health.stderr.strip(), file=sys.stderr)
     rebuild_tasks_index(os.path.dirname(task_dir))
 
-    mr_project = is_mr_project_task(task_dir, repo_dir)
-    option_kind, text = extract_handover_block(task_dir, is_mr=mr_project)
-    default_filename = "qa_handover.md" if mr_project else "handover.md"
+    qa_only_cfg = get_qa_only_handover_config()
+    qa_only_profile = is_qa_only_handover_task(task_dir, repo_dir)
+    option_kind, text = extract_handover_block(task_dir, is_mr=qa_only_profile)
+    default_filename = qa_only_cfg["filename"] if qa_only_profile else "handover.md"
     out_path = args.out or os.path.join(task_dir, "evidence", "changelog", default_filename)
     if text:
         os.makedirs(os.path.dirname(out_path), exist_ok=True)
@@ -1010,16 +1037,16 @@ def cmd_handover(args):
             f.write(text + "\n")
         print(f"\n[Exported {option_kind}] -> {out_path}")
 
-    if mr_project and not text:
+    if qa_only_profile and not text:
         if os.path.exists(out_path):
-            print(f"[Notice] MR project detected: skipping Option A handover.md; linting {default_filename} only.")
+            print(f"[Notice] QA-only client profile detected: skipping Option A handover.md; linting {default_filename} only.")
             lint = run_cmd([sys.executable, script_path("governance", "lint_handover.py"), out_path])
             print("\n" + lint.stdout.strip())
             if lint.stderr.strip():
                 print(lint.stderr.strip(), file=sys.stderr)
             mirror_task_to_archive(task_dir, repo_dir)
             return 0 if (health.returncode == 0 and lint.returncode == 0) else 1
-        print(f"[Notice] MR project detected: Option A handover.md omitted; create {out_path} only.")
+        print(f"[Notice] QA-only client profile detected: Option A handover.md omitted; create {out_path} only.")
         mirror_task_to_archive(task_dir, repo_dir)
         return 0 if health.returncode == 0 else 1
 
@@ -1415,6 +1442,108 @@ def cmd_stats(args):
     return 0
 
 
+def cmd_doctor(args):
+    """Self-check environment readiness, optional tools, local config validity, and skill version parity."""
+    import importlib.util
+
+    checks = []
+
+    def add_check(name, ok, required, detail):
+        checks.append({"name": name, "ok": bool(ok), "required": bool(required), "detail": detail})
+
+    # 1. Required runtimes & CLI tools
+    py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+    add_check("python", sys.version_info >= (3, 10), True, f"Python {py_ver} (requires >=3.10)")
+
+    node_bin = shutil.which("node")
+    node_ok, node_detail = False, "not found in PATH"
+    if node_bin:
+        nr = run_cmd([node_bin, "-v"])
+        ver_str = nr.stdout.strip()
+        m_v = re.match(r"v?(\d+)", ver_str)
+        node_ok = bool(m_v and int(m_v.group(1)) >= 18)
+        node_detail = f"{ver_str} ({node_bin}, requires >=18)"
+    add_check("node", node_ok, True, node_detail)
+
+    for tool_name in ("git", "curl"):
+        tb = shutil.which(tool_name)
+        add_check(tool_name, bool(tb), True, tb or "not found in PATH")
+
+    bash_bin = resolve_bash()
+    bash_ok = os.path.isfile(bash_bin) or bool(shutil.which(bash_bin))
+    add_check("bash", bash_ok, True, bash_bin if bash_ok else "not found")
+
+    # 2. Browser & Optional tools
+    chrome_cands = [os.environ.get("CHROME_BIN", "")] + [
+        shutil.which(c) or "" for c in ("google-chrome-stable", "google-chrome", "chromium", "chromium-browser")
+    ]
+    chrome_bin = next((c for c in chrome_cands if c and os.path.exists(c)), "")
+    add_check("chrome", bool(chrome_bin), False, chrome_bin or "not found (needed for check-ui / CDP)")
+
+    for opt_tool, desc in (("rg", "ripgrep (fast search)"), ("docker", "Docker CLI"), ("markitdown", "document conversion")):
+        ob = shutil.which(opt_tool)
+        add_check(opt_tool, bool(ob), False, ob or f"not installed ({desc})")
+
+    has_pil = importlib.util.find_spec("PIL") is not None
+    add_check("pillow", has_pil, False, "installed" if has_pil else "not installed (optional for diff_visual_snapshots.py)")
+
+    # 3. Local config check
+    cfg_candidates = []
+    if os.environ.get("PT_LOCAL_CONFIG", "").strip():
+        cfg_candidates.append(os.path.expanduser(os.environ["PT_LOCAL_CONFIG"].strip()))
+    cfg_candidates.extend([
+        os.path.join(SKILL_ROOT, "config", "local.json"),
+        os.path.expanduser("~/.config/process-task/local.json"),
+    ])
+    found_cfg = next((c for c in cfg_candidates if os.path.isfile(c)), None)
+    if found_cfg:
+        try:
+            parsed = json.loads(_read_text(found_cfg))
+            cfg_ok = isinstance(parsed, dict)
+            add_check("local_config", cfg_ok, True, f"valid JSON ({found_cfg})" if cfg_ok else f"expected JSON object ({found_cfg})")
+        except Exception as exc:
+            add_check("local_config", False, True, f"invalid JSON in {found_cfg}: {exc}")
+    else:
+        add_check("local_config", True, False, "not configured (using zero-config defaults; copy config/local.example.json to customize)")
+
+    # 4. Version parity across skill.json, config/task_lifecycle.yaml, README.md
+    versions = {}
+    sj_path = os.path.join(SKILL_ROOT, "skill.json")
+    if os.path.isfile(sj_path):
+        try:
+            versions["skill.json"] = str(json.loads(_read_text(sj_path)).get("version", ""))
+        except Exception:
+            versions["skill.json"] = "parse_error"
+    lc_path = os.path.join(SKILL_ROOT, "config", "task_lifecycle.yaml")
+    if os.path.isfile(lc_path):
+        m_lc = re.search(r'^version:\s*["\']?([0-9]+\.[0-9]+(?:\.[0-9]+)?)["\']?', _read_text(lc_path), re.MULTILINE)
+        versions["task_lifecycle.yaml"] = m_lc.group(1) if m_lc else "missing"
+    rm_path = os.path.join(SKILL_ROOT, "README.md")
+    if os.path.isfile(rm_path):
+        m_rm = re.search(r"\bv([0-9]+\.[0-9]+\.[0-9]+)\b", _read_text(rm_path, limit=500))
+        versions["README.md"] = m_rm.group(1) if m_rm else "missing"
+    unique_vers = set(versions.values())
+    ver_ok = len(unique_vers) == 1 and "" not in unique_vers and "missing" not in unique_vers and "parse_error" not in unique_vers
+    ver_detail = ", ".join(f"{k}={v}" for k, v in versions.items())
+    add_check("version_parity", ver_ok, True, ver_detail)
+
+    req_failures = [c for c in checks if c["required"] and not c["ok"]]
+    opt_warnings = [c for c in checks if not c["required"] and not c["ok"]]
+    verdict = "FAIL" if req_failures else ("PASS_WITH_WARNINGS" if opt_warnings else "PASS")
+
+    if args.json:
+        print(json.dumps({"verdict": verdict, "skill_root": SKILL_ROOT, "versions": versions, "checks": checks}, indent=2))
+        return 1 if req_failures else 0
+
+    print(f"=== PROCESS-TASK DOCTOR: [{verdict}] ===")
+    print(f"Skill Root: {SKILL_ROOT}\n")
+    for c in checks:
+        tag = "OK" if c["ok"] else ("FAIL" if c["required"] else "WARN")
+        kind = "required" if c["required"] else "optional"
+        print(f"  [{tag:<4}] {c['name']:<15} ({kind:<8}): {c['detail']}")
+    return 1 if req_failures else 0
+
+
 def main():
     parser = argparse.ArgumentParser(description="Unified CLI Orchestrator for process-task")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1568,6 +1697,9 @@ def main():
     p_st.add_argument("--brain-dir", help="Optional brain directory override for transcript matching")
     p_st.add_argument("--json", action="store_true", help="Output JSON")
 
+    p_doc = sub.add_parser("doctor", help="Self-check runtime tools, local config validity, and skill version parity")
+    p_doc.add_argument("--json", action="store_true", help="Output JSON")
+
     args = parser.parse_args()
     handlers = {
         "init": cmd_init,
@@ -1579,6 +1711,7 @@ def main():
         "handover": cmd_handover,
         "restore": cmd_restore,
         "stats": cmd_stats,
+        "doctor": cmd_doctor,
     }
     sys.exit(handlers[args.command](args))
 

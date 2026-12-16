@@ -9,7 +9,7 @@
 
 | Item Ref | Stakeholder Comment Summary | Triage Classification (5-Bucket) | Action Taken / Status |
 | :--- | :--- | :--- | :--- |
-| `comment_<ID>` | `<Verbatim or concise summary of reported defect>` | `Defect in Scope` / `Scope Change` / `Precondition Mismatch` / `Question` / `Out of Scope` | `Planned for fix` / `Pending User Approval` / `Clarification Drafted` |
+| `comment_<ID>` | `<Verbatim or concise summary of reported defect>` | `Defect in Scope` / `Scope Change` / `Precondition Mismatch` / `Question` / `Duplicate` | `Planned for fix` / `Pending User Approval` / `Clarification Drafted` |
 
 ---
 

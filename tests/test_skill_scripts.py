@@ -194,24 +194,25 @@ class TestProcessTaskSkill(unittest.TestCase):
             self.assertEqual(res_ho.returncode, 0, res_ho.stdout + res_ho.stderr)
             self.assertTrue((tdir / "evidence" / "changelog" / "handover.md").exists())
 
-            # MR project (`[JiraMR]`): skip Option A handover.md, emit/lint qa_handover.md only
-            mr_dir = Path(tmp) / "tasks" / "ASC-999"
+            # QA-only client profile (configured via PT_QA_ONLY_MARKERS / config/local.json): skip Option A handover.md, emit/lint qa_handover.md only
+            qa_only_env = {**env, "PT_QA_ONLY_MARKERS": "[ClientQAOnly]"}
+            mr_dir = Path(tmp) / "tasks" / "PROJ-999"
             (mr_dir / "evidence" / "changelog").mkdir(parents=True)
-            (mr_dir / "00_clickup_ticket.md").write_text("# [ASC-999] [JiraMR] Sample MR Task\n", encoding="utf-8")
+            (mr_dir / "00_clickup_ticket.md").write_text("# [PROJ-999] [ClientQAOnly] Sample QA-Only Task\n", encoding="utf-8")
             (mr_dir / "01_requirement.md").write_text("- **Status**: PRE-CHECK PASS (AWAITING DEPLOY)\n", encoding="utf-8")
             (mr_dir / "03_verification_and_handover.md").write_text(
                 "- **Overall Verdict**: VERDICT: PRE-CHECK PASS — LOCAL VERIFIED; AWAITING PR MERGE & CI/CD DEPLOY\n"
                 "- [x] **AC 1**: PASS\n\n"
                 "## 5. QA & Stakeholder Handover Comment\n"
                 "### Option A: PR / Tech Lead Handoff Block\n"
-                "- **PR Title**: `[ASC-999] Test`\n",
+                "- **PR Title**: `[PROJ-999] Test`\n",
                 encoding="utf-8",
             )
             (mr_dir / "evidence" / "changelog" / "qa_handover.md").write_text(
-                "Hi QA,\n\nReady once staging deploys.\n\n- Scenario 1: Checkout opt-in\n  - Link: https://staging.example.com/\n  - Step: Place guest order.\n  - Expected: Syncs to HubSpot.\n",
+                "Hi QA,\n\nReady once staging deploys.\n\n- Scenario 1: Checkout opt-in\n  - Link: https://staging.example.com/\n  - Step: Place guest order.\n  - Expected: Syncs to CRM.\n",
                 encoding="utf-8",
             )
-            res_mr = subprocess.run([sys.executable, pt, "handover", str(mr_dir)], env=env, text=True, capture_output=True)
+            res_mr = subprocess.run([sys.executable, pt, "handover", str(mr_dir)], env=qa_only_env, text=True, capture_output=True)
             self.assertEqual(res_mr.returncode, 0, res_mr.stdout + res_mr.stderr)
             self.assertFalse((mr_dir / "evidence" / "changelog" / "handover.md").exists())
             self.assertTrue((mr_dir / "evidence" / "changelog" / "qa_handover.md").exists())
@@ -1187,6 +1188,173 @@ class TestProcessTaskSkill(unittest.TestCase):
             self.assertEqual(row["next_action"], "Approve 02 -> Code -> check-local")
             (ph_dir / "03_verification_and_handover.md").unlink()
             self.assertEqual(pt_mod._extract_task_index_row(str(ph_dir))["status"], "INIT")
+
+    def test_p0_runtime_fixes_and_schema_contracts(self):
+        # 1. audit_api_contract dot-path forbid_fields (was NameError: extract_dot_path)
+        sys.path.insert(0, str(SKILL_ROOT / "scripts" / "network"))
+        import audit_api_contract as api_mod
+        hits = api_mod.find_forbidden_keys({"user": {"password_hash": "abc123", "name": "ok"}}, ["user.password_hash"])
+        self.assertEqual(hits, ["user.password_hash=str"])
+
+        # 2. audit_blast_radius: Section 7 Delta Plan + working tree & untracked secret scan + line accuracy + --no-strict + schema enum
+        br = str(SKILL_ROOT / "scripts" / "security" / "audit_blast_radius.py")
+        with tempfile.TemporaryDirectory(prefix="pt_test_br_p0_") as tmp:
+            repo = Path(tmp) / "repo"
+            tdir = repo / "tasks" / "BR-1"
+            (repo / "src").mkdir(parents=True)
+            tdir.mkdir(parents=True)
+            run_tool(["git", "init", "-q", "-b", "main"], cwd=str(repo))
+            run_tool(["git", "config", "user.email", "qa@example.com"], cwd=str(repo))
+            run_tool(["git", "config", "user.name", "QA"], cwd=str(repo))
+            (repo / "src" / "a.js").write_text("const l1 = 1;\nconst l2 = 2;\nconst l3 = 3;\nconst l4 = 4;\n", encoding="utf-8")
+            (repo / "src" / "b.js").write_text("export const b = 1;\n", encoding="utf-8")
+            run_tool(["git", "add", "."], cwd=str(repo))
+            run_tool(["git", "commit", "-q", "-m", "init"], cwd=str(repo))
+            run_tool(["git", "checkout", "-q", "-b", "BR-1"], cwd=str(repo))
+
+            # Commit change in src/a.js (so branch diff is non-empty!)
+            (repo / "src" / "a.js").write_text("const l1 = 1;\nconst l2 = 2;\nconst l3 = 3;\nconst l4 = 40;\n", encoding="utf-8")
+            run_tool(["git", "add", "src/a.js"], cwd=str(repo))
+            run_tool(["git", "commit", "-q", "-m", "round 1"], cwd=str(repo))
+
+            # Round 2 Delta Plan declares src/b.js in Section 7; modify src/b.js + add untracked file with secret
+            (tdir / "02_analysis_and_estimation.md").write_text(
+                "## 2. Expected File Changes\n- `src/a.js`\n\n## 4. ET\n- 1h\n\n## 7. Delta Plan\n- `src/b.js`\n",
+                encoding="utf-8",
+            )
+            (repo / "src" / "b.js").write_text("export const b = 2;\n", encoding="utf-8")
+            (repo / "src" / "new_untracked.js").write_text("const ok = 1;\nconst key = 'AKIAIOSFODNN7EXAMPLE';\n", encoding="utf-8")
+
+            out_json = Path(tmp) / "blast.json"
+            res_sec = run_tool([sys.executable, br, str(tdir), str(repo), "--output", str(out_json)])
+            self.assertNotEqual(res_sec.returncode, 0)
+            receipt = json.loads(out_json.read_text(encoding="utf-8"))
+            self.assertIn("src/b.js", receipt["audit"]["declared_files"])
+            sec_hits = [v for v in receipt["audit"]["violations"] if v["type"] == "SECRET_LEAK"]
+            self.assertTrue(sec_hits, f"Expected secret in untracked file to be caught: {receipt}")
+            self.assertEqual(sec_hits[0]["file"], "src/new_untracked.js")
+            self.assertEqual(sec_hits[0]["line"], 2)
+
+            # Remove secret, test --no-strict downgrades undeclared file to WARNING (exit 0)
+            (repo / "src" / "new_untracked.js").write_text("const clean = true;\n", encoding="utf-8")
+            res_nostrict = run_tool([sys.executable, br, str(tdir), str(repo), "--no-strict", "--output", str(out_json)])
+            self.assertEqual(res_nostrict.returncode, 0, res_nostrict.stdout + res_nostrict.stderr)
+            receipt2 = json.loads(out_json.read_text(encoding="utf-8"))
+            self.assertEqual(receipt2["verdict"], "WARNING")
+            # Validate receipt types against blast_radius_receipt.schema.json enum
+            br_schema = json.loads((SKILL_ROOT / "schemas" / "blast_radius_receipt.schema.json").read_text(encoding="utf-8"))
+            allowed_vtypes = set(br_schema["properties"]["audit"]["properties"]["violations"]["items"]["properties"]["type"]["enum"])
+            self.assertIn("FORBIDDEN_IDENTITY_LEAK", allowed_vtypes)
+            for v in receipt2["audit"]["violations"]:
+                self.assertIn(v["type"], allowed_vtypes)
+
+        # 3. lint_handover Option A guard + narrower ext_triggers
+        linter = str(SKILL_ROOT / "scripts" / "governance" / "lint_handover.py")
+        with tempfile.TemporaryDirectory(prefix="pt_test_ho_p0_") as tmp:
+            tdir = Path(tmp) / "PRE-1"
+            tdir.mkdir()
+            (tdir / "03_verification_and_handover.md").write_text(
+                "## 5. QA & Stakeholder Handover Comment\n"
+                "### Option A: PR / Tech Lead Handoff\n"
+                "- Ran `yarn type-check` on `src/cart.ts`.\n",
+                encoding="utf-8",
+            )
+            r_opta = run_tool([sys.executable, linter, str(tdir), "--json"])
+            self.assertEqual(r_opta.returncode, 0, r_opta.stdout + r_opta.stderr)
+            self.assertEqual(json.loads(r_opta.stdout)["option_kind"], "option_a")
+
+            optb = Path(tmp) / "optb.md"
+            optb.write_text(
+                "Hi @QA,\n\n- Scenario 1: Open https://example.com/pdp on mobile app browser and toggle the size dropdown.\n",
+                encoding="utf-8",
+            )
+            r_optb = run_tool([sys.executable, linter, str(optb), "--json"])
+            self.assertEqual(r_optb.returncode, 0, r_optb.stdout)
+            self.assertEqual(json.loads(r_optb.stdout)["warnings"], [])
+
+        # 4. audit_db_safety multiline SQL statements (no false positive on multiline DELETE+WHERE; catches multiline ALTER)
+        db_script = str(SKILL_ROOT / "scripts" / "data" / "audit_db_safety.py")
+        with tempfile.TemporaryDirectory(prefix="pt_test_db_p0_") as tmp:
+            ok_sql = Path(tmp) / "002_safe_delete.sql"
+            ok_sql.write_text("DELETE FROM temp_sessions\n  WHERE expired_at < NOW();\n", encoding="utf-8")
+            r_ok_sql = run_tool([sys.executable, db_script, "--migration-file", str(ok_sql)])
+            self.assertEqual(r_ok_sql.returncode, 0, r_ok_sql.stdout + r_ok_sql.stderr)
+
+            bad_sql = Path(tmp) / "003_multiline_alter.sql"
+            bad_sql.write_text("ALTER TABLE users\n  ALTER COLUMN phone TYPE text;\n", encoding="utf-8")
+            r_bad_sql = run_tool([sys.executable, db_script, "--migration-file", str(bad_sql)])
+            self.assertNotEqual(r_bad_sql.returncode, 0)
+            self.assertIn("LOCK_ALTER_COLUMN_TYPE", r_bad_sql.stdout)
+
+        # 5. lint_template_syntax: preserve line numbers after multiline comment + {% liquid %} OS 2.0 support
+        tpl_linter = str(SKILL_ROOT / "scripts" / "syntax" / "lint_template_syntax.py")
+        with tempfile.TemporaryDirectory(prefix="pt_test_liq_p0_") as tmp:
+            f_comment = Path(tmp) / "comment_lines.liquid"
+            f_comment.write_text(
+                "{% comment %}\nline 2\nline 3\n{% endcomment %}\n{% if a %}\n  <p>ok</p>\n",
+                encoding="utf-8",
+            )
+            r_cm = run_tool([sys.executable, tpl_linter, str(f_comment), "--json"])
+            self.assertNotEqual(r_cm.returncode, 0)
+            cm_issues = json.loads(r_cm.stdout)["issues"]
+            self.assertEqual(cm_issues[0]["line"], 5)
+
+            f_liq_ok = Path(tmp) / "ok_liquid_block.liquid"
+            f_liq_ok.write_text(
+                "{% liquid\n  # OS 2.0 comment\n  assign x = 1\n  if x == 1\n    echo x\n  endif\n%}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(run_tool([sys.executable, tpl_linter, str(f_liq_ok)]).returncode, 0)
+
+            f_liq_bad = Path(tmp) / "bad_liquid_block.liquid"
+            f_liq_bad.write_text(
+                "{% liquid\n  if (a == 1 or b == 2)\n    echo a\n  end if\n%}\n",
+                encoding="utf-8",
+            )
+            r_lb = run_tool([sys.executable, tpl_linter, str(f_liq_bad), "--json"])
+            self.assertNotEqual(r_lb.returncode, 0)
+            lb_types = {i["type"] for i in json.loads(r_lb.stdout)["issues"]}
+            self.assertIn("LIQUID_GROUPING_PARENS", lb_types)
+            self.assertIn("SPACED_END_TAG", lb_types)
+
+        # 6. verify_tier1.sh surfaces stderr tail on Node failure and emits `- [ ]` when FAILED
+        t1_script = str(SKILL_ROOT / "scripts" / "runners" / "verify_tier1.sh")
+        with tempfile.TemporaryDirectory(prefix="pt_test_t1_p0_") as tmp:
+            (Path(tmp) / "node_modules").mkdir()
+            (Path(tmp) / "package.json").write_text(
+                json.dumps({"name": "demo", "scripts": {"build": "node -e \"console.error('BOOM_MARKER_42'); process.exit(1)\""}}),
+                encoding="utf-8",
+            )
+            r_t1 = run_tool([resolve_bash(), t1_script, tmp])
+            self.assertNotEqual(r_t1.returncode, 0)
+            self.assertIn("BOOM_MARKER_42", r_t1.stdout)
+            self.assertIn("- [ ] Tier 1: Done Local Quality Gates: FAILED", r_t1.stdout)
+
+        # 7. CDP visual scripts syntax + pickEphemeralPort + pt.py doctor & schema/feedback-bucket parity
+        for js_name in ("_cdp_helper.js", "check_ui_bundle.js", "audit_ui_page.js", "assert_runtime_geometry.js", "sanitize_browser_session.js"):
+            self.assertEqual(run_tool(["node", "--check", str(SKILL_ROOT / "scripts" / "visual" / js_name)]).returncode, 0, js_name)
+        helper_js = str(SKILL_ROOT / "scripts" / "visual" / "_cdp_helper.js")
+        r_port = run_tool(["node", "-e", f"const {{ pickEphemeralPort }} = require({json.dumps(helper_js)}); pickEphemeralPort().then(p => {{ if (p > 1024) console.log(p); else process.exit(1); }});"])
+        self.assertEqual(r_port.returncode, 0, r_port.stderr)
+
+        pt = str(SKILL_ROOT / "scripts" / "pt.py")
+        r_doc = run_tool([sys.executable, pt, "doctor", "--json"])
+        self.assertEqual(r_doc.returncode, 0, r_doc.stdout + r_doc.stderr)
+        doc_payload = json.loads(r_doc.stdout)
+        self.assertIn(doc_payload["verdict"], ("PASS", "PASS_WITH_WARNINGS"))
+        self.assertEqual(len(set(doc_payload["versions"].values())), 1)
+
+        # Schema enums & unified 5 feedback buckets contract
+        audit_schema = json.loads((SKILL_ROOT / "schemas" / "audit_receipt.schema.json").read_text(encoding="utf-8"))
+        self.assertIn("PASS_WITH_WARNINGS", audit_schema["properties"]["summary"]["properties"]["verdict"]["enum"])
+        fb_schema = json.loads((SKILL_ROOT / "schemas" / "feedback_ledger.schema.json").read_text(encoding="utf-8"))
+        expected_buckets = ["Defect in Scope", "Scope Change", "Precondition Mismatch", "Question", "Duplicate"]
+        self.assertEqual(fb_schema["properties"]["items"]["items"]["properties"]["classification"]["enum"], expected_buckets)
+        triage_txt = (SKILL_ROOT / "scripts" / "governance" / "triage_feedback.py").read_text(encoding="utf-8")
+        delta_txt = (SKILL_ROOT / "resources" / "templates" / "delta" / "template_delta_plan.md").read_text(encoding="utf-8")
+        for b in expected_buckets:
+            self.assertIn(b, triage_txt)
+            self.assertIn(b, delta_txt)
 
 
 if __name__ == "__main__":

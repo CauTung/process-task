@@ -319,7 +319,7 @@ def find_forbidden_keys(obj, forbidden_list, path="$"):
         return hits
     for expr in forbidden_list:
         if "." in expr:
-            ok, val = extract_dot_path(obj, expr)
+            ok, val = resolve_dot_path(obj, expr)
             if ok and val is not None:
                 hits.append(f"{expr}={type(val).__name__}")
     simple_keys = {e for e in forbidden_list if "." not in e}

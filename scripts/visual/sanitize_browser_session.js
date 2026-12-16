@@ -7,7 +7,7 @@
 // ==============================================================================
 
 const fs = require('fs');
-const { openCdpSession, dismissObstructions } = require('./_cdp_helper');
+const { openCdpSession, dismissObstructions, navigateAndWait } = require('./_cdp_helper');
 
 const args = process.argv.slice(2);
 if (args.length === 0 || args[0].startsWith('--')) {
@@ -36,7 +36,7 @@ for (let i = 1; i < args.length; i++) {
 
 async function main() {
   const session = await openCdpSession({ argv: args, width, height });
-  const { send, setViewport } = session;
+  const { send, onEvent, setViewport } = session;
 
   try {
     await send('Network.enable');
@@ -54,8 +54,7 @@ async function main() {
     }
 
     console.log(`[Navigation] Loading ${targetUrl} (Mode: ${mode.toUpperCase()})...`);
-    await send('Page.navigate', { url: targetUrl });
-    await new Promise(r => setTimeout(r, 3000));
+    await navigateAndWait(send, onEvent, targetUrl, { timeoutMs: 10000, settleMs: 900 });
 
     // Runtime Environment & Ghost-Theme Check
     const envCheck = await send('Runtime.evaluate', {

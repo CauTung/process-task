@@ -90,13 +90,13 @@ def extract_declared_files(task_dir):
         in_files_section = False
         for line in lines:
             line_clean = line.strip()
-            # Scan Sections 1, 2, 3 (Affected Files, Expected File Changes, Solution/Targeted Files)
-            if re.match(r"^##\s*(?:1\.|2\.|3\.|Affected\s*Files|Expected\s*File\s*Changes|Targeted\s*Files|Architecture\s*Plan)", line_clean, re.IGNORECASE):
+            # Scan Sections 1, 2, 3, and 7 (Delta Plan) for declared affected files
+            if re.match(r"^##\s*(?:1\.|2\.|3\.|7\.|Affected\s*Files|Expected\s*File\s*Changes|Targeted\s*Files|Architecture\s*Plan|Delta\s*Plan)", line_clean, re.IGNORECASE):
                 in_files_section = True
                 continue
-            elif in_files_section and re.match(r"^##\s*[4-9]", line_clean):
+            elif re.match(r"^##\s+", line_clean):
                 in_files_section = False
-                break
+                continue
 
             if in_files_section:
                 # Find backtick enclosed file paths (avoid shell commands or plain symbols without path separator)
@@ -217,7 +217,7 @@ def get_git_status(repo_dir, base_branch=None, task_id=None):
                     return sorted(list(modified))
             except Exception:
                 pass
-        # On a shared/long-lived Phase or Epic branch (e.g. JK-phase2) with working-tree edits,
+        # On a shared/long-lived Phase or Epic branch (e.g. release-phase2) with working-tree edits,
         # do NOT diff against origin/master (which would pull in hundreds of historical phase files).
         if modified or current_branch == resolved_base:
             return sorted(list(modified))
@@ -245,8 +245,11 @@ def get_git_status(repo_dir, base_branch=None, task_id=None):
 
 
 def get_git_diff(repo_dir, base_branch=None):
-    """Returns complete diff across uncommitted working tree and task branch commits."""
+    """Returns complete diff across branch commits, uncommitted working tree, and untracked files."""
+    chunks = []
     resolved_base = base_branch or detect_base_branch(repo_dir)
+
+    # 1. Committed branch diff vs base branch
     for ref_spec in [f"origin/{resolved_base}...HEAD", f"{resolved_base}...HEAD"]:
         try:
             res = subprocess.run(
@@ -254,18 +257,64 @@ def get_git_diff(repo_dir, base_branch=None):
                 capture_output=True, text=True, check=False
             )
             if res.returncode == 0 and res.stdout.strip():
-                return res.stdout
+                chunks.append(res.stdout)
+                break
         except Exception:
             pass
 
+    # 2. Uncommitted working-tree & staged diff (always combined, never skipped)
     try:
-        diff_res = subprocess.run(
+        wt_res = subprocess.run(
             ["git", "-C", repo_dir, "diff", "HEAD"],
-            capture_output=True, text=True
+            capture_output=True, text=True, check=False
         )
-        return diff_res.stdout
+        if wt_res.returncode == 0 and wt_res.stdout.strip():
+            chunks.append(wt_res.stdout)
+        elif wt_res.returncode != 0:
+            for extra_cmd in (["git", "-C", repo_dir, "diff", "--cached"], ["git", "-C", repo_dir, "diff"]):
+                er = subprocess.run(extra_cmd, capture_output=True, text=True, check=False)
+                if er.returncode == 0 and er.stdout.strip():
+                    chunks.append(er.stdout)
     except Exception:
-        return ""
+        pass
+
+    # 3. Newly created untracked files (not ignored by git or harness paths)
+    try:
+        st_res = subprocess.run(
+            ["git", "-C", repo_dir, "status", "--porcelain"],
+            capture_output=True, text=True, check=False
+        )
+        if st_res.returncode == 0:
+            for line in st_res.stdout.splitlines():
+                if not line.startswith("?? "):
+                    continue
+                rel_path = line[3:].strip()
+                if not rel_path or is_ignored_harness_path(rel_path):
+                    continue
+                full_path = os.path.join(repo_dir, rel_path)
+                if not os.path.isfile(full_path):
+                    continue
+                try:
+                    if os.path.getsize(full_path) > 512 * 1024:
+                        continue
+                    with open(full_path, "rb") as bf:
+                        raw_bytes = bf.read()
+                    if b"\x00" in raw_bytes:
+                        continue
+                    text_lines = raw_bytes.decode("utf-8", errors="ignore").splitlines()
+                    if text_lines:
+                        synth = [
+                            f"diff --git a/{rel_path} b/{rel_path}",
+                            f"+++ b/{rel_path}",
+                            f"@@ -0,0 +1,{len(text_lines)} @@",
+                        ] + [f"+{tl}" for tl in text_lines]
+                        chunks.append("\n".join(synth))
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+    return "\n".join(chunks)
 
 
 def scan_secrets(diff_text, rules):
@@ -294,9 +343,16 @@ def scan_secrets(diff_text, rules):
                 line_number = int(m.group(1))
             continue
 
-        if not raw_line.startswith("+") or raw_line.startswith("+++"):
+        if raw_line.startswith(("+++", "---", "\\")):
+            continue
+        if raw_line.startswith("-"):
+            continue
+        if not raw_line.startswith("+"):
+            if line_number > 0 and (raw_line.startswith(" ") or raw_line == ""):
+                line_number += 1
             continue
 
+        cur_line = line_number
         line_number += 1
         line_content = raw_line[1:].strip()
 
@@ -319,7 +375,7 @@ def scan_secrets(diff_text, rules):
                     "type": "SECRET_LEAK",
                     "severity": sp.get("severity", "CRITICAL"),
                     "file": current_file,
-                    "line": line_number,
+                    "line": cur_line,
                     "description": f"Potential {sp['name']} detected",
                     "snippet": redacted_snippet
                 })
@@ -331,7 +387,7 @@ def scan_secrets(diff_text, rules):
                     "type": "FORBIDDEN_IDENTITY_LEAK",
                     "severity": "HIGH",
                     "file": current_file,
-                    "line": line_number,
+                    "line": cur_line,
                     "description": f"Forbidden internal identity term `{term}` added in diff (configured in `forbidden_identity_terms`). Use neutral identifiers.",
                     "snippet": line_content[:120]
                 })
@@ -387,7 +443,7 @@ def main():
     parser.add_argument("repo_dir", nargs="?", default=".", help="Path to repository root")
     parser.add_argument("--base-branch", default=None, help="Base branch for git diff comparison")
     parser.add_argument("--output", help="Path to write JSON receipt")
-    parser.add_argument("--strict", action="store_true", default=True, help="Enforce hard-stop on undeclared files")
+    parser.add_argument("--strict", action=argparse.BooleanOptionalAction, default=True, help="Enforce hard-stop on undeclared files (use --no-strict to downgrade to WARNING)")
 
     args = parser.parse_args()
 

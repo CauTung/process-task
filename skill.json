@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft-07/schema#",
   "name": "process-task",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Deterministic, three-lens task orchestration engine with canonical task artifacts, automated visual & aesthetic verification, and closed-loop feedback triage.",
   "author": "Antigravity Engineering",
   "license": "MIT",
   "environment": {
-    "node": ">=20.0.0",
+    "node": ">=18.0.0",
     "python": ">=3.10.0",
     "browser": "google-chrome-stable (headless CDP support)"
   },
@@ -30,8 +30,8 @@
     {
       "name": "pt",
       "entrypoint": "scripts/pt.py",
-      "description": "Unified CLI orchestrator wrapping init, check-local, check-ui, check-perf, check-api, check-db, handover, and restore workflows.",
-      "args": ["<init|check-local|check-ui|check-perf|check-api|check-db|handover|restore>", "<TASK_ID_OR_PATH>", "[OPTIONS]"]
+      "description": "Unified CLI orchestrator wrapping init, check-local, check-ui, check-perf, check-api, check-db, handover, restore, stats, and doctor workflows.",
+      "args": ["<init|check-local|check-ui|check-perf|check-api|check-db|handover|restore|stats|doctor>", "[TASK_ID_OR_PATH]", "[OPTIONS]"]
     },
     {
       "name": "audit_performance",

@@ -15,6 +15,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -265,7 +266,7 @@ def resolve_tier1_commands(repo_dir, pkg_mgr, pkg_json, composer_json, framework
     # 4. Python Developer Tooling commands
     if "Python 3.x" in framework:
         if os.path.exists(os.path.join(repo_dir, "tests")):
-            commands["test"] = "pytest tests/ -v" if subprocess.run(["which", "pytest"], capture_output=True).returncode == 0 else "python3 -m unittest discover tests/"
+            commands["test"] = "pytest tests/ -v" if shutil.which("pytest") else "python3 -m unittest discover tests/"
         if not commands["lint"]:
             commands["lint"] = "python3 -m py_compile *.py"
 

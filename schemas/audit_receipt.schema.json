@@ -27,15 +27,18 @@
       "required": ["total_issues", "verdict"],
       "properties": {
         "total_issues": { "type": "integer", "minimum": 0 },
-        "verdict": { "type": "string", "enum": ["PASS", "FAIL", "WARNING"] },
+        "total_warnings": { "type": "integer", "minimum": 0 },
+        "verdict": { "type": "string", "enum": ["PASS", "PASS_WITH_WARNINGS", "FAIL", "WARNING"] },
         "breakdown": {
           "type": "object",
           "properties": {
+            "scope_error": { "type": "integer" },
             "horizontal_overflow": { "type": "integer" },
             "distorted_images": { "type": "integer" },
             "broken_images": { "type": "integer" },
             "undersized_touch_targets": { "type": "integer" },
-            "console_errors": { "type": "integer" }
+            "console_errors": { "type": "integer" },
+            "third_party_network_warnings": { "type": "integer" }
           }
         }
       }
@@ -90,6 +93,11 @@
           }
         },
         "console_errors": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "scope_error": { "type": ["string", "null"] },
+        "third_party_network_warnings": {
           "type": "array",
           "items": { "type": "string" }
         }

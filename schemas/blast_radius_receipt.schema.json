@@ -43,7 +43,7 @@
             "properties": {
               "type": {
                 "type": "string",
-                "enum": ["SECRET_LEAK", "UNDECLARED_FILE", "CORE_FILE_TOUCHED"]
+                "enum": ["SECRET_LEAK", "FORBIDDEN_IDENTITY_LEAK", "UNDECLARED_FILE", "CORE_FILE_TOUCHED"]
               },
               "severity": {
                 "type": "string",

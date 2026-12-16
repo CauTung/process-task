@@ -78,17 +78,16 @@ if [ "$USE_CDP" = true ]; then
 const fs = require('fs');
 const path = require('path');
 const [helperPath, url, outDir, round, acId, viewportsCsv, repoDir, cdpArg] = process.argv.slice(2);
-const { openCdpSession, dismissObstructions } = require(helperPath);
+const { openCdpSession, dismissObstructions, navigateAndWait } = require(helperPath);
 
 (async () => {
   const session = await openCdpSession({ repoDir, cdp: cdpArg || undefined });
-  const { send, setViewport } = session;
+  const { send, onEvent, setViewport } = session;
   console.log(`  [CDP] Attached via ${session.source}`);
   try {
     await send('Page.enable');
     await send('Runtime.enable');
-    await send('Page.navigate', { url });
-    await new Promise(r => setTimeout(r, 2500));
+    await navigateAndWait(send, onEvent, url, { timeoutMs: 10000, settleMs: 800 });
     await dismissObstructions(send);
 
     for (const entry of viewportsCsv.split(';').filter(Boolean)) {

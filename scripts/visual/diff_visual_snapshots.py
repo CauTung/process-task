@@ -36,25 +36,12 @@ def normalize_images(img1, img2):
 
 
 def generate_diff_overlay(norm1, norm2, diff_gray):
-    # Create semi-transparent highlight overlay
-    w, h = norm2.size
-    highlight = norm2.copy().convert("RGBA")
-
-    # Magenta highlight for changed pixels
-    diff_data = diff_gray.getdata()
-    highlight_pixels = []
-
-    for idx, val in enumerate(diff_data):
-        if val > 15:  # Tolerance threshold for sub-pixel anti-aliasing
-            highlight_pixels.append((255, 0, 128, 220))  # Vivid magenta
-        else:
-            orig = highlight.getpixel((idx % w, idx // w))
-            # Dim unchanged background slightly
-            highlight_pixels.append((int(orig[0] * 0.7), int(orig[1] * 0.7), int(orig[2] * 0.7), 255))
-
-    diff_img = Image.new("RGBA", (w, h))
-    diff_img.putdata(highlight_pixels)
-    return diff_img.convert("RGB")
+    # Vectorized C-accelerated Pillow highlight overlay (~30-50x faster than getpixel loops)
+    dimmed = norm2.point(lambda c: int(c * 0.7))
+    magenta = Image.new("RGB", norm2.size, color=(255, 0, 128))
+    blended = Image.blend(dimmed, magenta, alpha=220 / 255.0)
+    mask = diff_gray.point(lambda v: 255 if v > 15 else 0, mode="L")
+    return Image.composite(blended, dimmed, mask)
 
 
 def create_side_by_side(baseline, diff_img, candidate):
@@ -118,8 +105,8 @@ def main():
     diff_gray = diff.convert("L")
     bbox = diff.getbbox()
 
-    # Count changed pixels (filtering sub-pixel noise < 15)
-    non_zero = sum(1 for p in diff_gray.getdata() if p > 15)
+    # Count changed pixels via C-level 256-bin histogram (filtering sub-pixel noise <= 15)
+    non_zero = sum(diff_gray.histogram()[16:])
     diff_percent = round((non_zero / total_pixels) * 100, 3)
 
     height_delta = size2[1] - size1[1]

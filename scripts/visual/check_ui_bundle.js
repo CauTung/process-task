@@ -315,9 +315,21 @@ async function evaluateDomAudit(send, opts, thresholds) {
           };
         });
 
+      const isInlineProseLink = (el) => {
+        if (el.tagName !== 'A') return false;
+        const style = window.getComputedStyle(el);
+        if (style.display !== 'inline') return false;
+        const parent = el.closest('p, li, span, td, dd, blockquote, figcaption');
+        if (!parent) return false;
+        const parentText = (parent.innerText || '').trim();
+        const linkText = (el.innerText || '').trim();
+        return parent.tagName === 'P' || parentText.length > linkText.length + 2;
+      };
+
       const touchViolations = [];
       if (window.innerWidth <= 768) {
         scopeRoot.querySelectorAll('button, a, input[type="button"], input[type="submit"]').forEach(el => {
+          if (isInlineProseLink(el)) return;
           const rect = el.getBoundingClientRect();
           if (rect.width > 0 && rect.height > 0 && rect.top >= 0) {
             if (rect.width < minTouchPx || rect.height < minTouchPx) {

@@ -2,7 +2,7 @@
 // ==============================================================================
 // assert_runtime_geometry.js - Spatial Geometry & Runtime Defect Assertion Engine
 // Part of process-task skill (Antigravity Customization)
-// Built from the Case Study #1009 Case Study: Code pushed to remote != bug fixed.
+// Built on the field principle: code pushed to remote != runtime geometry fixed.
 //
 // Capabilities:
 //   1. Spatial Ordering: Assert Element A renders strictly above/before Element B
@@ -21,7 +21,7 @@
 //   ./scripts/visual/assert_runtime_geometry.js "https://store.example.com/pdp" --dual-context --order ".hero-copy above .hero-video"
 // ==============================================================================
 
-const { openCdpSession } = require('./_cdp_helper');
+const { openCdpSession, navigateAndWait } = require('./_cdp_helper');
 
 const rawArgs = process.argv.slice(2);
 function getArg(flag) {
@@ -64,14 +64,13 @@ const isJson = hasFlag('--json');
 
 async function evaluateViewport(testUrl, width, height) {
   const session = await openCdpSession({ argv: rawArgs, width, height });
-  const { send, setViewport } = session;
+  const { send, onEvent, setViewport } = session;
 
   try {
     await send('Page.enable');
     await setViewport(width, height, width <= 430 ? 3 : 1, width <= 768);
 
-    await send('Page.navigate', { url: testUrl });
-    await new Promise(r => setTimeout(r, 2500));
+    await navigateAndWait(send, onEvent, testUrl, { timeoutMs: 10000, settleMs: 800 });
 
     // Execution payload
     const evalScript = `

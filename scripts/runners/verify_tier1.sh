@@ -33,6 +33,24 @@ run_in_env() {
     fi
 }
 
+run_logged_in_env() {
+    local label="$1"
+    local cmd="$2"
+    local tmp_log
+    tmp_log="$(mktemp)"
+    if run_in_env "$cmd" >"$tmp_log" 2>&1; then
+        rm -f "$tmp_log"
+        return 0
+    else
+        local rc=$?
+        echo "FAILED"
+        echo "  --- $label failure output (last 35 lines) ---"
+        tail -n 35 "$tmp_log" | sed 's/^/  | /'
+        rm -f "$tmp_log"
+        return $rc
+    fi
+}
+
 echo "=== TIER 1 LOCAL HEALTH AUDIT ==="
 echo "Target: $(pwd)$( [ -n "$DOCKER_SVC" ] && echo " (Docker Service: $DOCKER_SVC)" )"
 
@@ -83,23 +101,23 @@ if [ -f "package.json" ]; then
     if [ -z "$DOCKER_SVC" ] && [ ! -d "node_modules" ]; then
         echo "[SKIP] node_modules/ not installed locally — skipping npm/npx scripts (never run bare npx without --no-install)."
     else
-    # Check scripts in package.json
-    HAS_LINT=$(node -e "const p = require('./package.json'); console.log(Boolean(p.scripts && (p.scripts['lint'] || p.scripts['lint:js'] || p.scripts['lint:es'])))")
-    HAS_BUILD=$(node -e "const p = require('./package.json'); console.log(Boolean(p.scripts && (p.scripts['build'] || p.scripts['build:dev'] || p.scripts['compile'])))")
-    HAS_TEST=$(node -e "const p = require('./package.json'); console.log(Boolean(p.scripts && (p.scripts['test'] && p.scripts['test'] !== 'echo \"Error: no test specified\" && exit 1')))")
-    HAS_TYPECHECK=$(node -e "const p = require('./package.json'); console.log(Boolean(p.scripts && (p.scripts['type-check'] || p.scripts['typecheck'] || p.scripts['tsc'])))")
+    # Check scripts in package.json (inside --docker-service when specified)
+    HAS_LINT=$(run_in_env "node -e \"const p = require('./package.json'); console.log(Boolean(p.scripts && (p.scripts['lint'] || p.scripts['lint:js'] || p.scripts['lint:es'])))\"" 2>/dev/null | tail -n 1 || echo "false")
+    HAS_BUILD=$(run_in_env "node -e \"const p = require('./package.json'); console.log(Boolean(p.scripts && (p.scripts['build'] || p.scripts['build:dev'] || p.scripts['compile'])))\"" 2>/dev/null | tail -n 1 || echo "false")
+    HAS_TEST=$(run_in_env "node -e \"const p = require('./package.json'); console.log(Boolean(p.scripts && (p.scripts['test'] && p.scripts['test'] !== 'echo \\\"Error: no test specified\\\" && exit 1')))\"" 2>/dev/null | tail -n 1 || echo "false")
+    HAS_TYPECHECK=$(run_in_env "node -e \"const p = require('./package.json'); console.log(Boolean(p.scripts && (p.scripts['type-check'] || p.scripts['typecheck'] || p.scripts['tsc'])))\"" 2>/dev/null | tail -n 1 || echo "false")
 
     # Run Type-Check
     if [ "$HAS_TYPECHECK" = "true" ]; then
         echo -n "Running Type-Check... "
         T_START=$(date +%s)
-        if $PKG_MANAGER run type-check >/dev/null 2>&1 || $PKG_MANAGER run typecheck >/dev/null 2>&1; then
+        TC_SCRIPT=$(run_in_env "node -e \"const s = (require('./package.json').scripts || {}); console.log(s['type-check'] ? 'type-check' : (s['typecheck'] ? 'typecheck' : 'tsc'))\"" 2>/dev/null | tail -n 1 || echo "typecheck")
+        if run_logged_in_env "Type-Check ($PKG_MANAGER run $TC_SCRIPT)" "$PKG_MANAGER run $TC_SCRIPT"; then
             TYPECHECK_STATUS="PASS"
             echo "PASS"
         else
             TYPECHECK_STATUS="FAILED"
             ALL_PASS=false
-            echo "FAILED"
         fi
         TYPECHECK_TIME="$(( $(date +%s) - T_START ))s"
     fi
@@ -108,36 +126,32 @@ if [ -f "package.json" ]; then
     if [ "$HAS_LINT" = "true" ]; then
         echo -n "Running Linter... "
         T_START=$(date +%s)
-        LINT_CMD="lint"
-        node -e "const p = require('./package.json'); if (!p.scripts['lint'] && p.scripts['lint:js']) process.exit(0); process.exit(1)" && LINT_CMD="lint:js"
-        if $PKG_MANAGER run "$LINT_CMD" >/dev/null 2>&1; then
+        LINT_SCRIPT=$(run_in_env "node -e \"const s = (require('./package.json').scripts || {}); console.log(s['lint'] ? 'lint' : (s['lint:js'] ? 'lint:js' : 'lint:es'))\"" 2>/dev/null | tail -n 1 || echo "lint")
+        if run_logged_in_env "Linter ($PKG_MANAGER run $LINT_SCRIPT)" "$PKG_MANAGER run $LINT_SCRIPT"; then
             LINT_STATUS="PASS"
             echo "PASS"
         else
             LINT_STATUS="FAILED"
             ALL_PASS=false
-            echo "FAILED"
         fi
         LINT_TIME="$(( $(date +%s) - T_START ))s"
-        LINT_CMD="$PKG_MANAGER run $LINT_CMD"
+        LINT_CMD="$PKG_MANAGER run $LINT_SCRIPT"
     fi
 
     # Run Build
     if [ "$HAS_BUILD" = "true" ]; then
         echo -n "Running Build... "
         T_START=$(date +%s)
-        BUILD_CMD="build"
-        node -e "const p = require('./package.json'); if (!p.scripts['build'] && p.scripts['build:dev']) process.exit(0); process.exit(1)" && BUILD_CMD="build:dev"
-        if $PKG_MANAGER run "$BUILD_CMD" >/dev/null 2>&1; then
+        BUILD_SCRIPT=$(run_in_env "node -e \"const s = (require('./package.json').scripts || {}); console.log(s['build'] ? 'build' : (s['build:dev'] ? 'build:dev' : 'compile'))\"" 2>/dev/null | tail -n 1 || echo "build")
+        if run_logged_in_env "Build ($PKG_MANAGER run $BUILD_SCRIPT)" "$PKG_MANAGER run $BUILD_SCRIPT"; then
             BUILD_STATUS="PASS"
             echo "PASS"
         else
             BUILD_STATUS="FAILED"
             ALL_PASS=false
-            echo "FAILED"
         fi
         BUILD_TIME="$(( $(date +%s) - T_START ))s"
-        BUILD_CMD="$PKG_MANAGER run $BUILD_CMD"
+        BUILD_CMD="$PKG_MANAGER run $BUILD_SCRIPT"
     fi
 
     # Run Test
@@ -145,13 +159,12 @@ if [ -f "package.json" ]; then
         echo -n "Running Scoped Tests... "
         T_START=$(date +%s)
         TEST_CMD="$PKG_MANAGER run test"
-        if $PKG_MANAGER run test >/dev/null 2>&1; then
+        if run_logged_in_env "Tests ($PKG_MANAGER run test)" "$PKG_MANAGER run test"; then
             TEST_STATUS="PASS"
             echo "PASS"
         else
             TEST_STATUS="FAILED"
             ALL_PASS=false
-            echo "FAILED"
         fi
         TEST_TIME="$(( $(date +%s) - T_START ))s"
     fi
@@ -289,7 +302,7 @@ fi
 
 echo ""
 echo "=== SECTION 2 READY-TO-PASTE RECEIPT ==="
-echo "- [x] Tier 1: Done Local Quality Gates: $([ "$ALL_PASS" = true ] && echo "PASS" || echo "FAILED")"
+echo "- [$([ "$ALL_PASS" = true ] && echo "x" || echo " ")] Tier 1: Done Local Quality Gates: $([ "$ALL_PASS" = true ] && echo "PASS" || echo "FAILED")"
 if [ "$TEMPLATE_STATUS" != "SKIPPED" ]; then
     echo "  - Template Syntax (Liquid / Stencil): $TEMPLATE_STATUS (in $TEMPLATE_TIME)"
 fi

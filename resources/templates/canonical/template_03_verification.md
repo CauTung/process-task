@@ -40,7 +40,7 @@
 ---
 
 ## 5. QA & Stakeholder Handover Comment
-<!-- MUTUALLY EXCLUSIVE: Render ONLY Option A (PRE-CHECK PASS awaiting PR merge/CI/CD) OR Option B (remote READY / PASS). See resources/templates/handovers/ for Jira, Teamwork, MR Dedicate, and QA Retest Point X formats. -->
+<!-- MUTUALLY EXCLUSIVE: Render ONLY Option A (PRE-CHECK PASS awaiting PR merge/CI/CD) OR Option B (remote READY / PASS). See resources/templates/handovers/ for Jira, Teamwork, QA-Only Client, and QA Retest Point X formats. -->
 
 ### Option A: PR / Tech Lead Handoff
 - **PR**: `[<TASK_ID>] <Title>` (`<TASK_ID>` -> `<base_branch>`) | Tier 1 Local PASS

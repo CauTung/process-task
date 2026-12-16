@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -170,12 +171,96 @@ def lint_liquid_content(content, file_path):
                     "message": "Shopify Liquid does not support grouping parentheses `(...)` in `if`/`elsif`/`unless` conditions — split into nested `if` blocks or intermediate boolean `assign` variables."
                 })
 
-    # 2. Block Tag Balance (Stack validation)
-    # Ignore raw blocks and comments (support optional whitespace-trimming dashes)
-    stack = []
-    clean_content = re.sub(r"\{%[-]?\s*comment\s*[-]?%\}.*?\{%[-]?\s*endcomment\s*[-]?%\}", "", content, flags=re.DOTALL)
-    clean_content = re.sub(r"\{%[-]?\s*raw\s*[-]?%\}.*?\{%[-]?\s*endraw\s*[-]?%\}", "", clean_content, flags=re.DOTALL)
+    # 2. Block Tag Balance (Stack validation) + Shopify OS 2.0 `{% liquid ... %}` block validation
+    # Ignore raw blocks and comments while preserving newlines for accurate line numbers
+    keep_newlines = lambda m: "\n" * m.group(0).count("\n")
+    clean_content = re.sub(r"\{%[-]?\s*comment\s*[-]?%\}.*?\{%[-]?\s*endcomment\s*[-]?%\}", keep_newlines, content, flags=re.DOTALL)
+    clean_content = re.sub(r"\{%[-]?\s*raw\s*[-]?%\}.*?\{%[-]?\s*endraw\s*[-]?%\}", keep_newlines, clean_content, flags=re.DOTALL)
 
+    # 2a. Validate `{% liquid ... %}` blocks (Shopify OS 2.0)
+    liquid_block_tags = {"if", "for", "unless", "case", "capture", "form", "paginate"}
+    liquid_block_re = re.compile(r"\{%[-]?\s*liquid\b(.*?)[-]?%\}", flags=re.DOTALL)
+    for lb_match in liquid_block_re.finditer(clean_content):
+        block_start_line = clean_content[:lb_match.start()].count("\n") + 1
+        body = lb_match.group(1)
+        lb_stack = []
+        in_lb_comment = False
+        for offset, raw_stmt in enumerate(body.splitlines()):
+            ln = block_start_line + offset
+            stmt = raw_stmt.strip()
+            if not stmt or stmt.startswith("#"):
+                continue
+            if stmt == "comment":
+                in_lb_comment = True
+                continue
+            if stmt == "endcomment":
+                in_lb_comment = False
+                continue
+            if in_lb_comment:
+                continue
+
+            if re.match(r"^(?:elseif|else\s+if)\b", stmt):
+                issues.append({
+                    "line": ln,
+                    "file": file_path,
+                    "type": "INVALID_LIQUID_TAG",
+                    "message": "Invalid Liquid tag in `{% liquid %}` block: `elseif`/`else if`. Use `elsif`."
+                })
+                continue
+
+            sp_end = re.match(r"^end\s+(if|for|unless|case|capture|form|paginate)\b", stmt)
+            if sp_end:
+                issues.append({
+                    "line": ln,
+                    "file": file_path,
+                    "type": "SPACED_END_TAG",
+                    "message": f"Invalid spaced end tag `end {sp_end.group(1)}` in `{{% liquid %}}` block. Use `end{sp_end.group(1)}`."
+                })
+                continue
+
+            cond_lb = re.match(r"^(?:if|elsif|unless)\s+(.+)$", stmt)
+            if cond_lb:
+                cond_expr = re.sub(r"""(?:'[^']*'|"[^"]*")""", "", cond_lb.group(1))
+                if "(" in cond_expr or ")" in cond_expr:
+                    issues.append({
+                        "line": ln,
+                        "file": file_path,
+                        "type": "LIQUID_GROUPING_PARENS",
+                        "message": "Shopify Liquid does not support grouping parentheses `(...)` in `if`/`elsif`/`unless` conditions inside `{% liquid %}`."
+                    })
+
+            first_tok = stmt.split(None, 1)[0]
+            if first_tok in liquid_block_tags:
+                lb_stack.append((first_tok, ln))
+            elif first_tok.startswith("end") and first_tok[3:] in liquid_block_tags:
+                expected_start = first_tok[3:]
+                if not lb_stack:
+                    issues.append({
+                        "line": ln,
+                        "file": file_path,
+                        "type": "ORPHAN_END_TAG",
+                        "message": f"Unexpected closing tag `{first_tok}` inside `{{% liquid %}}` without matching `{expected_start}`."
+                    })
+                else:
+                    last_tag, last_line = lb_stack.pop()
+                    if last_tag != expected_start:
+                        issues.append({
+                            "line": ln,
+                            "file": file_path,
+                            "type": "TAG_MISMATCH",
+                            "message": f"Mismatched closing tag `{first_tok}` inside `{{% liquid %}}`. Expected `end{last_tag}` from line {last_line}."
+                        })
+        for unclosed_tag, u_line in lb_stack:
+            issues.append({
+                "line": u_line,
+                "file": file_path,
+                "type": "UNCLOSED_TAG",
+                "message": f"Unclosed Liquid tag `{unclosed_tag}` inside `{{% liquid %}}` from line {u_line}. Missing `end{unclosed_tag}`."
+            })
+
+    clean_content = liquid_block_re.sub(keep_newlines, clean_content)
+
+    stack = []
     tag_regex = re.compile(r"\{%[-]?\s*(if|for|unless|case|capture|form|paginate|style|javascript|schema|endif|endfor|endunless|endcase|endcapture|endform|endpaginate|endstyle|endjavascript|endschema)\b")
 
     for match in tag_regex.finditer(clean_content):
@@ -263,7 +348,7 @@ def lint_handlebars_content(content, file_path):
     stack = []
     # Match {{#helper ...}} or {{/helper}} (allowing optional whitespace after # or /, e.g. {{# if cond}})
     tag_regex = re.compile(r"\{\{([#/])\s*([a-zA-Z0-9_\-]+)")
-    clean_content = re.sub(r"\{\{!--.*?--\}\}", "", content, flags=re.DOTALL)
+    clean_content = re.sub(r"\{\{!--.*?--\}\}", lambda m: "\n" * m.group(0).count("\n"), content, flags=re.DOTALL)
 
     for match in tag_regex.finditer(clean_content):
         prefix = match.group(1)
@@ -331,7 +416,7 @@ def lint_xml_content(content, file_path):
 def lint_phtml_content(content, file_path):
     issues = []
     # If php CLI is available, run php -l
-    if subprocess.run(["which", "php"], capture_output=True).returncode == 0:
+    if shutil.which("php"):
         res = subprocess.run(["php", "-l", file_path], capture_output=True, text=True)
         if res.returncode != 0:
             m = re.search(r"on line (\d+)", res.stdout or res.stderr)

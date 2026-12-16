@@ -59,7 +59,7 @@ def extract_task_diff_targets(repo_dir, base_branch, task_dir=None):
     Analyzes task scope across 3 resilient tiers to identify:
     1. Modified asset files (JS/CSS) and distinctive content tokens
     2. Modified templates (Liquid/Handlebars/HTML) and newly added classes/attributes
-    Resilient to already-pushed commits, multi-commit branches, and feedback rounds (e.g. Case Study #1009).
+    Resilient to already-pushed commits, multi-commit branches, and multi-round feedback cycles.
     """
     targets = {
         "assets": [],

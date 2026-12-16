@@ -99,7 +99,7 @@ print("- **Pending Items Addressed**:")
 for item in pending_comments[-5:]:
     author = item.get("author", "Unknown")
     item_id = item.get("id", "N/A")
-    print(f"  - `{item_id}` ({author}): [Classify: Bug | Live_Behavior | Spec_Gap | Environmental | Out_of_Scope]")
+    print(f"  - `{item_id}` ({author}): [Classify: Defect in Scope | Scope Change | Precondition Mismatch | Question | Duplicate]")
 
 print("- **Root Cause & Scope Analysis**:")
 print("  - <Explain single verified root cause or precondition cause>")

@@ -128,6 +128,9 @@ python3 scripts/pt.py check-db TASK-1024 --repo /path/to/repo --explain "SELECT 
 
 # 5. Kiểm toán hồ sơ & xuất comment bàn giao chuẩn QA (vào evidence/changelog/handover.md)
 python3 scripts/pt.py handover TASK-1024
+
+# 6. Tự kiểm tra môi trường, config/local.json & đồng bộ version
+python3 scripts/pt.py doctor
 ```
 
 ### 4.2. Chạy Kiểm Thử Nội Bộ Bộ Skill (`< 1s`)

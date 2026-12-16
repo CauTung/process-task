@@ -55,11 +55,11 @@
           "classification": {
             "type": "string",
             "enum": [
-              "Bug",
-              "Live_Behavior",
-              "Spec_Gap",
-              "Environmental",
-              "Out_of_Scope"
+              "Defect in Scope",
+              "Scope Change",
+              "Precondition Mismatch",
+              "Question",
+              "Duplicate"
             ]
           },
           "severity": {

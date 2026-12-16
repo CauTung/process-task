@@ -2,5 +2,11 @@
   "workspaces_roots": [],
   "archive_dir": "~/.gemini/task-archive",
   "brain_dir": "~/.gemini/antigravity/brain",
-  "forbidden_identity_terms": []
+  "forbidden_identity_terms": [],
+  "qa_only_handover": {
+    "filename": "qa_handover.md",
+    "ticket_markers": [],
+    "workspace_markers": []
+  },
+  "salutations_source": ""
 }

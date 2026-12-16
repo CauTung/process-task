@@ -296,6 +296,19 @@ function resolveRepoBrowserCdp(repoDir, autoStart = true) {
   return { cdpUrl, source: `repo-browser-session (${found.repoDir})` };
 }
 
+function pickEphemeralPort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      const port = addr && typeof addr === 'object' ? addr.port : 0;
+      srv.close(() => (port ? resolve(port) : reject(new Error('Failed to allocate ephemeral port'))));
+    });
+  });
+}
+
 async function openCdpSession(options = {}) {
   const argv = options.argv || process.argv.slice(2);
   const explicitCdp = normalizeCdpBaseUrl(options.cdp || getArgFrom(argv, '--cdp') || process.env.BROWSER_CDP_URL);
@@ -317,7 +330,7 @@ async function openCdpSession(options = {}) {
   }
 
   if (!cdpBaseUrl) {
-    const port = 9340 + Math.floor(Math.random() * 55);
+    const port = await pickEphemeralPort();
     const chromeBin = resolveChromeBin();
     ephemeralChrome = spawn(chromeBin, [
       '--headless=new',
@@ -658,6 +671,7 @@ async function runActions(send, actions) {
 
 module.exports = {
   openCdpSession,
+  pickEphemeralPort,
   connectRawWebSocket,
   openCdpWebSocket,
   findDotBrowserScript,

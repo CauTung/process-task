@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -92,7 +93,7 @@ def main():
     args = parser.parse_args()
 
     repo_dir = os.path.abspath(args.repo_dir)
-    if run_cmd(["which", "docker"]).returncode != 0:
+    if not shutil.which("docker"):
         print("=== DOCKER HEALTH AUDIT: [SKIPPED] (docker CLI not installed) ===")
         sys.exit(0)
 

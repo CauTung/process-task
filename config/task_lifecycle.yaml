@@ -1,5 +1,5 @@
 # Task Orchestration Lifecycle Specification
-version: "2.1"
+version: "2.2.0"
 phases:
   - id: 1_discovery
     name: "Requirements & Canonical Discovery"
@@ -39,7 +39,7 @@ phases:
 
   - id: 5_feedback_delta
     name: "Closed-Loop Feedback Triage (On Rework)"
-    artifact: "02_analysis_and_estimation.md (Section 5)"
+    artifact: "02_analysis_and_estimation.md (Section 7)"
     gate: "Feedback Triage Gate"
     gate_requirements:
       - "Classify every feedback item into 5 canonical buckets"

@@ -116,43 +116,98 @@ def get_added_diff_lines(repo_dir, base_branch=None):
     return results
 
 
+def _split_sql_statements(file_lines):
+    """Reconstruct semicolon-delimited SQL statements with accurate start line numbers."""
+    statements = []
+    buf = []
+    start_ln = None
+    in_block_comment = False
+
+    for ln, raw in file_lines:
+        s = raw
+        if in_block_comment:
+            end_idx = s.find("*/")
+            if end_idx == -1:
+                continue
+            s = s[end_idx + 2:]
+            in_block_comment = False
+        # Strip inline /* ... */ comments
+        s = re.sub(r"/\*.*?\*/", " ", s)
+        if "/*" in s:
+            s = s[:s.index("/*")]
+            in_block_comment = True
+        # Strip single-line SQL/hash comments
+        s = re.sub(r"--.*$", "", s).strip()
+        if not s or s.startswith(("//", "#")):
+            continue
+        if start_ln is None:
+            start_ln = ln
+        parts = s.split(";")
+        for i, part in enumerate(parts):
+            seg = part.strip()
+            if seg:
+                if start_ln is None:
+                    start_ln = ln
+                buf.append(seg)
+            if i < len(parts) - 1:
+                if buf:
+                    stmt = re.sub(r"\s+", " ", " ".join(buf)).strip()
+                    if stmt:
+                        statements.append((start_ln, stmt))
+                    buf = []
+                    start_ln = None
+    if buf:
+        stmt = re.sub(r"\s+", " ", " ".join(buf)).strip()
+        if stmt:
+            statements.append((start_ln or 1, stmt))
+    return statements
+
+
 def audit_migrations_in_diff(repo_dir, explicit_files=None):
     findings = []
     scanned_files = set()
-    lines_to_scan = []
+    lines_by_file = {}
 
     if explicit_files:
         for f in explicit_files:
             full = f if os.path.isabs(f) else os.path.join(repo_dir, f)
             if os.path.isfile(full):
                 scanned_files.add(f)
+                lines_by_file.setdefault(f, [])
                 for idx, txt in enumerate(open(full, encoding="utf-8", errors="ignore"), 1):
-                    lines_to_scan.append((f, idx, txt.rstrip("\n")))
+                    lines_by_file[f].append((idx, txt.rstrip("\n")))
     else:
         for fp, ln, txt in get_added_diff_lines(repo_dir):
             if MIGRATION_PATH_RE.search(fp):
                 scanned_files.add(fp)
-                lines_to_scan.append((fp, ln, txt))
+                lines_by_file.setdefault(fp, []).append((ln, txt))
 
-    for fp, ln, txt in lines_to_scan:
-        stripped = txt.strip()
-        if not stripped or stripped.startswith(("--", "//", "#", "/*", "*")):
-            continue
+    for fp, flines in lines_by_file.items():
         is_prisma = fp.endswith(".prisma")
-        for rule_id, sev, pat, msg in MIGRATION_RULES:
-            if rule_id.startswith("PRISMA_") and not is_prisma:
-                continue
-            if not rule_id.startswith("PRISMA_") and is_prisma:
-                continue
-            if pat.search(stripped):
-                findings.append({
-                    "rule": rule_id,
-                    "severity": sev,
-                    "file": fp,
-                    "line": ln,
-                    "snippet": stripped[:140],
-                    "message": msg,
-                })
+        if is_prisma:
+            units = [
+                (ln, txt.strip())
+                for ln, txt in flines
+                if txt.strip() and not txt.strip().startswith(("--", "//", "#", "/*", "*"))
+            ]
+        else:
+            units = _split_sql_statements(flines)
+
+        for ln, unit_text in units:
+            for rule_id, sev, pat, msg in MIGRATION_RULES:
+                if rule_id.startswith("PRISMA_") and not is_prisma:
+                    continue
+                if not rule_id.startswith("PRISMA_") and is_prisma:
+                    continue
+                if pat.search(unit_text):
+                    findings.append({
+                        "rule": rule_id,
+                        "severity": sev,
+                        "file": fp,
+                        "line": ln,
+                        "snippet": unit_text[:140],
+                        "message": msg,
+                    })
 
     return {"scanned_files": sorted(scanned_files), "findings": findings}
 
@@ -363,18 +418,21 @@ def run_explain_mysql(sql_query, container_info, max_ms=200.0):
     db = env.get("MYSQL_DATABASE") or env.get("MARIADB_DATABASE") or ""
     # Pick mariadb or mysql client available inside container
     bin_name = "mariadb" if "mariadb" in container_info["image"].lower() else "mysql"
-    inner_cmd = [bin_name, f"-u{user}"]
+    docker_prefix = ["docker", "exec", "-i"]
     if pwd:
-        inner_cmd.append(f"-p{pwd}")
+        docker_prefix += ["-e", f"MYSQL_PWD={pwd}"]
+    docker_prefix.append(container_info["container"])
+
+    inner_cmd = [bin_name, f"-u{user}"]
     if db:
         inner_cmd.append(db)
     inner_cmd += ["-N", "-s", "-e", f"EXPLAIN FORMAT=JSON {sql_query}"]
 
     t0 = time.perf_counter()
-    res = run_cmd(["docker", "exec", "-i", container_info["container"]] + inner_cmd)
+    res = run_cmd(docker_prefix + inner_cmd)
     if res.returncode != 0 and bin_name == "mariadb":
         inner_cmd[0] = "mysql"
-        res = run_cmd(["docker", "exec", "-i", container_info["container"]] + inner_cmd)
+        res = run_cmd(docker_prefix + inner_cmd)
     dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     if res.returncode != 0:
         return {"ok": False, "error": (res.stderr or res.stdout).strip()[:300]}
@@ -447,11 +505,15 @@ def check_db_live_health(container_info=None, dsn=None):
         user = env.get("MYSQL_USER") or env.get("MARIADB_USER") or "root"
         pwd = env.get("MYSQL_PASSWORD") or env.get("MARIADB_PASSWORD") or env.get("MYSQL_ROOT_PASSWORD") or env.get("MARIADB_ROOT_PASSWORD") or ""
         bin_name = "mariadb" if "mariadb" in container_info["image"].lower() else "mysql"
-        inner = [bin_name, f"-u{user}"] + ([f"-p{pwd}"] if pwd else []) + ["-N", "-s", "-e", "SHOW STATUS LIKE 'Threads_connected'; SHOW VARIABLES LIKE 'max_connections';"]
-        res = run_cmd(["docker", "exec", "-i", container_info["container"]] + inner)
+        docker_prefix = ["docker", "exec", "-i"]
+        if pwd:
+            docker_prefix += ["-e", f"MYSQL_PWD={pwd}"]
+        docker_prefix.append(container_info["container"])
+        inner = [bin_name, f"-u{user}", "-N", "-s", "-e", "SHOW STATUS LIKE 'Threads_connected'; SHOW VARIABLES LIKE 'max_connections';"]
+        res = run_cmd(docker_prefix + inner)
         if res.returncode != 0 and bin_name == "mariadb":
             inner[0] = "mysql"
-            res = run_cmd(["docker", "exec", "-i", container_info["container"]] + inner)
+            res = run_cmd(docker_prefix + inner)
         if res.returncode != 0:
             return {"ok": False, "error": res.stderr.strip()[:200]}
         kv = dict(line.split("\t", 1) for line in res.stdout.splitlines() if "\t" in line)

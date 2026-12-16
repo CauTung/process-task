@@ -10,7 +10,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { openCdpSession, getArgFrom, dismissObstructions, classifyErrorSource, extractExceptionUrl } = require('./_cdp_helper');
+const { openCdpSession, getArgFrom, dismissObstructions, classifyErrorSource, extractExceptionUrl, navigateAndWait } = require('./_cdp_helper');
 
 const rawArgs = process.argv.slice(2);
 const targetSelector = getArgFrom(rawArgs, '--selector') || getArgFrom(rawArgs, '--scope') || null;
@@ -152,10 +152,10 @@ async function main() {
     await send('Runtime.enable');
     await send('Page.enable');
     await setViewport(width, height, dpr, width <= 768);
-    await send('Page.navigate', { url });
-
-    // Wait for scripts, images, and layout settling
-    await new Promise(r => setTimeout(r, config.thresholds.network_idle_timeout_ms || 2500));
+    await navigateAndWait(send, onEvent, url, {
+      timeoutMs: 10000,
+      settleMs: Math.min(config.thresholds.network_idle_timeout_ms || 1200, 1500)
+    });
 
     if (dismissOverlays) {
       await dismissObstructions(send);
@@ -240,11 +240,22 @@ async function main() {
             };
           });
 
-        // 4. Undersized Touch Targets on Interactive Elements (Mobile viewports)
+        // 4. Undersized Touch Targets on Interactive Elements (Mobile viewports; exempt inline prose links per WCAG 2.5.8)
+        const isInlineProseLink = (el) => {
+          if (el.tagName !== 'A') return false;
+          const style = window.getComputedStyle(el);
+          if (style.display !== 'inline') return false;
+          const parent = el.closest('p, li, span, td, dd, blockquote, figcaption');
+          if (!parent) return false;
+          const parentText = (parent.innerText || '').trim();
+          const linkText = (el.innerText || '').trim();
+          return parent.tagName === 'P' || parentText.length > linkText.length + 2;
+        };
         const touchViolations = [];
         if (window.innerWidth <= 768) {
           const interactives = Array.from(scopeRoot.querySelectorAll('button, a, input[type="button"], input[type="submit"]'));
           interactives.forEach(el => {
+            if (isInlineProseLink(el)) return;
             const rect = el.getBoundingClientRect();
             // Visible only
             if (rect.width > 0 && rect.height > 0 && rect.top >= 0) {
