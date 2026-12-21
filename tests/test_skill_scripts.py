@@ -1384,6 +1384,68 @@ class TestProcessTaskSkill(unittest.TestCase):
             self.assertIn(b, triage_txt)
             self.assertIn(b, delta_txt)
 
+    def test_base_worktree_diff_and_pr_review_parity_scan(self):
+        dq_script = str(SKILL_ROOT / "scripts" / "security" / "audit_diff_quality.py")
+        t1_script = str(SKILL_ROOT / "scripts" / "runners" / "verify_tier1.sh")
+        pt = str(SKILL_ROOT / "scripts" / "pt.py")
+        with tempfile.TemporaryDirectory(prefix="pt_test_parity_") as tmp:
+            repo = Path(tmp) / "app"
+            repo.mkdir()
+            env = {**os.environ, "PT_DISABLE_ARCHIVE": "1"}
+            subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "qa.test@example.com"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "QA Tester"], cwd=repo, check=True)
+            (repo / "auth.js").write_text("export function ok(req) { requireAuth(req); return true; }\n", encoding="utf-8")
+            (repo / "package.json").write_text(json.dumps({"name": "demo", "scripts": {}}), encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+
+            # Committed branch change introducing SQL_INTERPOLATION (previously missed without --base)
+            # AND removing requireAuth (caught by pr-code-review extra static parity scan)
+            subprocess.run(["git", "checkout", "-b", "PARITY-1"], cwd=repo, check=True, capture_output=True)
+            (repo / "auth.js").write_text("export function ok(req) { return true; }\n", encoding="utf-8")
+            (repo / "handler.py").write_text(
+                "def get_user(uid):\n    return f\"SELECT id FROM users WHERE id = {uid}\"\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-m", "feat: bad changes"], cwd=repo, check=True, capture_output=True)
+
+            # 1. audit_diff_quality.py --base main --include-worktree catches committed change
+            r_dq = run_tool([sys.executable, dq_script, str(repo), "--base", "main", "--include-worktree"])
+            self.assertNotEqual(r_dq.returncode, 0)
+            self.assertIn("SQL_INTERPOLATION", r_dq.stdout)
+
+            # 2. verify_tier1.sh auto-detects base `main` and catches committed SQL_INTERPOLATION
+            r_t1 = run_tool([resolve_bash(), t1_script, str(repo)])
+            self.assertNotEqual(r_t1.returncode, 0)
+            self.assertIn("SQL_INTERPOLATION", r_t1.stdout)
+
+            # 3. Also catches uncommitted dirty edit on top of branch commit
+            (repo / "extra.py").write_text(
+                "def bad2(x):\n    return f\"DELETE FROM users WHERE id = {x}\"\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "extra.py"], cwd=repo, check=True)
+            r_dq2 = run_tool([sys.executable, dq_script, str(repo), "--base", "main", "--include-worktree"])
+            self.assertIn("extra.py", r_dq2.stdout)
+            self.assertIn("handler.py", r_dq2.stdout)
+
+            # 4. pt.py check-local runs PR-Review Parity Static Scan when sibling pr-code-review exists
+            init_r = subprocess.run([sys.executable, pt, "init", "PARITY-1", "--repo", str(repo)], env=env, text=True, capture_output=True)
+            self.assertEqual(init_r.returncode, 0, init_r.stderr)
+            r_loc = subprocess.run([sys.executable, pt, "check-local", "PARITY-1", "--repo", str(repo)], env=env, text=True, capture_output=True)
+            self.assertNotEqual(r_loc.returncode, 0)
+            if (SKILL_ROOT.parent / "pr-code-review" / "scripts" / "diff_risk_audit.py").is_file():
+                self.assertIn("PR-REVIEW PARITY STATIC SCAN", r_loc.stdout)
+                self.assertIn("REMOVED_AUTH_OR_ROLE_GUARD", r_loc.stdout)
+                t_dirs = list((repo / "tasks").glob("PARITY-1*"))
+                self.assertTrue(t_dirs)
+                receipt_path = t_dirs[0] / "evidence" / ".probes" / "pr_review_parity_receipt.json"
+                self.assertTrue(receipt_path.is_file())
+                receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+                self.assertGreaterEqual(receipt["critical_count"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

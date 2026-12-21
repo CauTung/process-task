@@ -690,6 +690,185 @@ def ensure_verification_doc(task_dir):
     return True
 
 
+def resolve_pr_review_root():
+    """Locate optional sibling/installed `pr-code-review` skill for zero-network static parity scan."""
+    env_val = (os.environ.get("PT_PR_REVIEW_ROOT") or "").strip()
+    local_cfg = load_local_config()
+    cfg_val = str(local_cfg.get("pr_review_root") or "").strip()
+    home = os.path.expanduser("~")
+    candidates = [
+        os.path.expandvars(os.path.expanduser(env_val)) if env_val else "",
+        os.path.expandvars(os.path.expanduser(cfg_val)) if cfg_val else "",
+        os.path.join(os.path.dirname(SKILL_ROOT), "pr-code-review"),
+        os.path.join(home, ".gemini", "config", "skills", "pr-code-review"),
+        os.path.join(home, ".gemini", "skills", "pr-code-review"),
+        os.path.join(home, ".claude", "skills", "pr-code-review"),
+        os.path.join(home, ".codex", "skills", "pr-code-review"),
+        os.path.join(home, ".agents", "skills", "pr-code-review"),
+    ]
+    for cand in candidates:
+        if cand and os.path.isfile(os.path.join(cand, "scripts", "diff_risk_audit.py")):
+            return os.path.abspath(cand)
+    return None
+
+
+def resolve_base_ref(task_dir, repo_dir):
+    """Resolve base git ref for diff parity: `02` Base Branch first, then origin/HEAD & standard defaults."""
+    if not os.path.exists(os.path.join(repo_dir, ".git")):
+        return ""
+    candidates = []
+    plan_path = os.path.join(task_dir, "02_analysis_and_estimation.md")
+    if os.path.isfile(plan_path):
+        try:
+            with open(plan_path, encoding="utf-8", errors="ignore") as fh:
+                text = fh.read()
+            m = re.search(r"^\s*-\s*\*\*Base Branch\*\*\s*:\s*`?([A-Za-z0-9._/\-]+)`?", text, re.MULTILINE | re.IGNORECASE)
+            if m:
+                raw = m.group(1).strip()
+                if raw.lower() not in ("n/a", "none", "tbd"):
+                    clean = raw.replace("origin/", "", 1)
+                    candidates.extend([f"origin/{clean}", clean])
+        except Exception:
+            pass
+    sym = run_cmd(["git", "-C", repo_dir, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], cwd=repo_dir)
+    if sym.returncode == 0 and sym.stdout.strip():
+        candidates.append(sym.stdout.strip())
+    candidates.extend([
+        "origin/production", "origin/development", "origin/staging",
+        "origin/main", "origin/master", "origin/dev",
+        "main", "master",
+    ])
+    for cand in candidates:
+        chk = run_cmd(["git", "-C", repo_dir, "rev-parse", "--verify", "--quiet", f"{cand}^{{commit}}"], cwd=repo_dir)
+        if chk.returncode == 0:
+            return cand
+    return ""
+
+
+def run_pr_review_extra_scan(repo_dir, base_ref, output_path):
+    """Run pr-code-review's zero-network static extra rules on merge-base..worktree (graceful fallback)."""
+    pr_root = resolve_pr_review_root()
+    if not pr_root:
+        return 0, "[SKIP] pr-code-review sibling not installed (extra static parity scan skipped)."
+    if not os.path.exists(os.path.join(repo_dir, ".git")):
+        return 0, "[SKIP] Not a git repository (extra static parity scan skipped)."
+
+    inline_py = r'''
+import json, re, subprocess, sys
+from pathlib import Path
+
+scripts_dir, repo_str, base_ref, out_path = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+repo_dir = Path(repo_str)
+sys.path.insert(0, scripts_dir)
+
+import diff_risk_audit as dra
+try:
+    from env_paths import resolve_review_settings
+    cfg = resolve_review_settings(repo_dir)
+except Exception:
+    cfg = {}
+try:
+    from repo_resolver import detect_repo_stack
+    stacks = detect_repo_stack(repo_dir)
+except Exception:
+    stacks = None
+
+diff_target = "HEAD"
+if base_ref:
+    mb = subprocess.run(["git", "-C", str(repo_dir), "merge-base", base_ref, "HEAD"], capture_output=True, text=True)
+    if mb.returncode == 0 and mb.stdout.strip():
+        diff_target = mb.stdout.strip()
+
+res = subprocess.run(["git", "-C", str(repo_dir), "diff", "-U0", diff_target], capture_output=True, text=True, timeout=20)
+if res.returncode != 0:
+    res = subprocess.run(["git", "-C", str(repo_dir), "diff", "-U0"], capture_output=True, text=True, timeout=20)
+
+added, removed = {}, {}
+cur_file = rem_file = ""
+cur_line = rem_line = 0
+hunk_re = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+for raw in (res.stdout or "").splitlines():
+    if raw.startswith("--- a/"):
+        rem_file = raw[6:].strip()
+    elif raw.startswith("--- /dev/null"):
+        rem_file = ""
+    elif raw.startswith("+++ b/"):
+        cur_file = raw[6:].strip()
+    elif raw.startswith("+++ /dev/null"):
+        cur_file = ""
+    else:
+        mh = hunk_re.match(raw)
+        if mh:
+            rem_line, cur_line = int(mh.group(1)), int(mh.group(2))
+        elif raw.startswith("+") and not raw.startswith("+++") and cur_file:
+            added.setdefault(cur_file, []).append((cur_line, raw[1:]))
+            cur_line += 1
+        elif raw.startswith("-") and not raw.startswith("---") and rem_file:
+            removed.setdefault(rem_file, []).append((rem_line, raw[1:]))
+            rem_line += 1
+
+extra = []
+if added or removed:
+    try:
+        extra.extend(dra.scan_extra_rules(added, settings=cfg, detected_stacks=stacks))
+    except Exception:
+        pass
+    extra.extend(dra.scan_transitive_import_rules(repo_dir, list(added.keys()), settings=cfg))
+    extra.extend(dra.scan_removed_controls(removed, added))
+    extra.extend(dra.scan_test_integrity(added, removed))
+    extra.extend(dra.scan_dependency_manifests(added))
+    extra.extend(dra.scan_prompt_injection_lines(added))
+    extra.extend(dra.scan_orm_and_async_risks(added))
+    extra.extend(dra.scan_async_and_perf_risks(added))
+
+crit = [f for f in extra if f.get("severity") == "CRITICAL"]
+warns = [f for f in extra if f.get("severity") != "CRITICAL"]
+receipt = {
+    "engine": "pr-code-review/diff_risk_audit.py (extra-static)",
+    "base_ref": base_ref or "HEAD",
+    "diff_target": diff_target,
+    "detected_stacks": stacks or [],
+    "files_scanned": len(set(added) | set(removed)),
+    "critical_count": len(crit),
+    "warning_count": len(warns),
+    "verdict": "FAIL" if crit else ("PASS_WITH_WARNINGS" if warns else "PASS"),
+    "findings": extra[:100],
+}
+Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+Path(out_path).write_text(json.dumps(receipt, indent=2), encoding="utf-8")
+print(json.dumps({"verdict": receipt["verdict"], "files": receipt["files_scanned"], "critical": crit, "warnings": warns[:5], "warning_count": len(warns)}))
+'''
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", inline_py, os.path.join(pr_root, "scripts"), repo_dir, base_ref or "", output_path],
+            capture_output=True, text=True, timeout=25,
+        )
+    except Exception as exc:
+        return 0, f"[WARN] pr-code-review extra scan skipped ({exc})."
+    if proc.returncode != 0 or not proc.stdout.strip():
+        err = (proc.stderr or proc.stdout or "non-zero exit").strip().splitlines()
+        return 0, f"[WARN] pr-code-review extra scan unavailable ({err[-1][:140] if err else 'unknown'})."
+    try:
+        data = json.loads(proc.stdout.strip().splitlines()[-1])
+    except Exception:
+        return 0, "[WARN] pr-code-review extra scan returned invalid JSON."
+
+    crit = data.get("critical") or []
+    warns = data.get("warnings") or []
+    warn_total = int(data.get("warning_count") or 0)
+    lines = [
+        f"=== PR-REVIEW PARITY STATIC SCAN: [{data.get('verdict', 'PASS')}] "
+        f"(base={base_ref or 'HEAD'}, files={data.get('files', 0)}, critical={len(crit)}, warnings={warn_total}) ==="
+    ]
+    for f in crit:
+        lines.append(f"  [CRITICAL] {f.get('rule')} {f.get('file')}:{f.get('line')} -> {f.get('message')}")
+    for f in warns:
+        lines.append(f"  [WARN] {f.get('rule')} {f.get('file')}:{f.get('line')} -> {f.get('message')}")
+    if warn_total > len(warns):
+        lines.append(f"  ... +{warn_total - len(warns)} more WARN(s) saved in {os.path.basename(output_path)}")
+    return (1 if crit else 0), "\n".join(lines)
+
+
 def cmd_check_local(args):
     task_dir = resolve_task_dir(args.task, repo_hint=args.repo)
     repo_dirs = resolve_repo_dirs(task_dir, args.repo)
@@ -714,12 +893,18 @@ def cmd_check_local(args):
         repo_name = os.path.basename(repo_dir)
         blast_name = f"blast_radius_receipt_{repo_name}.json" if multi else "blast_radius_receipt.json"
         blast_out = os.path.join(get_probes_dir(task_dir), blast_name)
+        parity_name = f"pr_review_parity_receipt_{repo_name}.json" if multi else "pr_review_parity_receipt.json"
+        parity_out = os.path.join(get_probes_dir(task_dir), parity_name)
+        base_ref = resolve_base_ref(task_dir, repo_dir)
 
         t1_cmd = [resolve_bash(), script_path("runners", "verify_tier1.sh"), repo_dir]
         if getattr(args, "docker_service", None):
             t1_cmd += ["--docker-service", args.docker_service]
+        if base_ref:
+            t1_cmd += ["--base", base_ref]
         t1 = run_cmd(t1_cmd, cwd=repo_dir)
         br = run_cmd([sys.executable, script_path("security", "audit_blast_radius.py"), task_dir, repo_dir, "--output", blast_out], cwd=repo_dir)
+        pr_rc, pr_out = run_pr_review_extra_scan(repo_dir, base_ref, parity_out)
         fp = run_cmd([resolve_bash(), script_path("git", "diff_fingerprint.sh"), repo_dir], cwd=repo_dir)
 
         if multi or repo_dir != infer_repo_dir(task_dir, args.repo):
@@ -731,10 +916,12 @@ def cmd_check_local(args):
         print(br.stdout.strip())
         if br.stderr.strip():
             print(br.stderr.strip(), file=sys.stderr)
+        print("\n--- PR-Review Parity Scan ---")
+        print(pr_out)
         print("\n--- Diff Fingerprint ---")
         print(fp.stdout.strip())
 
-        if t1.returncode != 0 or br.returncode != 0:
+        if t1.returncode != 0 or br.returncode != 0 or pr_rc != 0:
             all_ok = False
 
     mirror_task_to_archive(task_dir, repo_dirs[0])

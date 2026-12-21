@@ -10,9 +10,11 @@ set -euo pipefail
 
 TARGET_DIR="."
 DOCKER_SVC=""
+BASE_REF=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --docker-service) DOCKER_SVC="${2:-}"; shift 2 ;;
+        --base) BASE_REF="${2:-}"; shift 2 ;;
         *) [ "$TARGET_DIR" = "." ] && TARGET_DIR="$1"; shift ;;
     esac
 done
@@ -281,7 +283,26 @@ fi
 # 6. Senior Diff Risk Scanner (SQL/Shell injection, N+1, missing timeouts, swallowed errors)
 DIFF_STATUS="SKIPPED"
 if [ -f "$DIFF_QUALITY" ]; then
-    if "$PYTHON_BIN" "$DIFF_QUALITY" "$TARGET_DIR"; then
+    DQ_ARGS=("$TARGET_DIR")
+    if [ -e ".git" ]; then
+        if [ -z "$BASE_REF" ]; then
+            SYM_REF=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)
+            if [ -n "$SYM_REF" ]; then
+                BASE_REF="$SYM_REF"
+            else
+                for cand in origin/production origin/development origin/staging origin/main origin/master origin/dev main master; do
+                    if git rev-parse --verify --quiet "$cand^{commit}" >/dev/null 2>&1; then
+                        BASE_REF="$cand"
+                        break
+                    fi
+                done
+            fi
+        fi
+        if [ -n "$BASE_REF" ] && git rev-parse --verify --quiet "$BASE_REF^{commit}" >/dev/null 2>&1; then
+            DQ_ARGS+=(--base "$BASE_REF" --include-worktree)
+        fi
+    fi
+    if "$PYTHON_BIN" "$DIFF_QUALITY" "${DQ_ARGS[@]}"; then
         DIFF_STATUS="PASS"
     else
         DIFF_STATUS="FAILED"

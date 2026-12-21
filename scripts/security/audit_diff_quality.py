@@ -55,11 +55,19 @@ def run_cmd(cmd, cwd=None):
     return subprocess.run(cmd, cwd=cwd, text=True, capture_output=True)
 
 
-def get_added_hunks(repo_dir, base_ref=None, head_ref=None):
+def get_added_hunks(repo_dir, base_ref=None, head_ref=None, include_worktree=False):
     """Returns dict[file_path] -> list of (line_num, line_text) for added lines only."""
-    if not os.path.isdir(os.path.join(repo_dir, ".git")):
+    if not os.path.exists(os.path.join(repo_dir, ".git")):
         return {}
-    if base_ref:
+    if base_ref and include_worktree:
+        mb = run_cmd(["git", "-C", repo_dir, "merge-base", base_ref, head_ref or "HEAD"])
+        if mb.returncode == 0 and mb.stdout.strip():
+            res = run_cmd(["git", "-C", repo_dir, "diff", "--unified=0", mb.stdout.strip()])
+        else:
+            res = run_cmd(["git", "-C", repo_dir, "diff", "--unified=0", "HEAD"])
+            if res.returncode != 0:
+                res = run_cmd(["git", "-C", repo_dir, "diff", "--unified=0"])
+    elif base_ref:
         target_spec = f"{base_ref}...{head_ref or 'HEAD'}"
         res = run_cmd(["git", "-C", repo_dir, "diff", "--unified=0", target_spec])
     else:
@@ -245,6 +253,7 @@ def main():
     parser.add_argument("--file", action="append", help="Explicit file(s) to scan instead of git diff")
     parser.add_argument("--base", help="Base git ref for branch/MR diff (`base...head`)")
     parser.add_argument("--head", default="HEAD", help="Head git ref/SHA when `--base` is provided (default: HEAD)")
+    parser.add_argument("--include-worktree", action="store_true", help="With --base, diff merge-base to working tree (committed + staged + unstaged)")
     parser.add_argument("--strict", action="store_true", help="Exit 1 on WARN findings as well as CRITICAL")
     parser.add_argument("--output", help="Path to write JSON receipt")
     parser.add_argument("--json", action="store_true", help="Print pure JSON receipt to stdout")
@@ -263,7 +272,7 @@ def main():
                     lines = [(idx, l.rstrip("\n")) for idx, l in enumerate(fh, 1)]
                 findings.extend(scan_file_lines(f, lines))
     else:
-        hunks = get_added_hunks(repo_dir, base_ref=args.base, head_ref=args.head)
+        hunks = get_added_hunks(repo_dir, base_ref=args.base, head_ref=args.head, include_worktree=args.include_worktree)
         scanned = len(hunks)
         for fp, lines in hunks.items():
             findings.extend(scan_file_lines(fp, lines))
