@@ -72,7 +72,7 @@ Mọi bản nháp comment, báo giá ET hoặc giải trình bắt buộc lưu t
 
 ## 4. Cài Đặt Như Portable Agent Skill & Cách Sử Dụng
 
-Skill tuân thủ chuẩn **Agent Skills** (`SKILL.md` + `scripts/`, `references/`, `resources/`, không phụ thuộc SDK riêng), dùng được cho **Antigravity, Gemini CLI, Claude Code, OpenAI Codex CLI, Cursor**:
+CLI (`scripts/pt.py`) và cấu trúc thư mục tuân thủ chuẩn **Agent Skills** (`SKILL.md` + `scripts/`, `references/`, `resources/`, cấu hình đường dẫn linh hoạt qua `config/local.json` / env vars), dùng được trên **Antigravity, Gemini CLI, Claude Code, OpenAI Codex CLI, Cursor** *(lưu ý: một số gợi ý tối ưu trong prompt như `agy-fast`, `/boost`, và Gemini cache hygiene là tùy chọn dành riêng cho Antigravity/Gemini — các harness khác tự bỏ qua hoặc dùng tool tìm kiếm tương đương)*:
 
 ```bash
 # Cài đặt cho Gemini CLI / Antigravity / Agent Skills chuẩn chung:
@@ -145,7 +145,7 @@ python3 -m unittest -v tests/test_skill_scripts.py
 
 ```text
 process-task/
-├── SKILL.md                              # Hướng dẫn điều phối lõi (~17 KB, đọc gọn 1 lần)
+├── SKILL.md                              # Hướng dẫn điều phối lõi (~11 KB / 69 dòng, đọc gọn 1 lần)
 ├── README.md                             # Tài liệu tổng quan kiến trúc & CLI
 ├── skill.json                            # Manifest chuẩn môi trường & entrypoint các tools
 ├── .gitignore                            # Loại cache python, .browser/, node_modules, scratch
