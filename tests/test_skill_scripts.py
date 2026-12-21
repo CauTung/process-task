@@ -1041,13 +1041,41 @@ class TestProcessTaskSkill(unittest.TestCase):
             self.assertNotEqual(r_br.returncode, 0)
             self.assertIn("FORBIDDEN_IDENTITY_LEAK", r_br.stdout)
 
-            # 3. Verify pt.py stats returns structured JSON metrics
+            # 3. Verify pt.py stats returns structured JSON metrics (including backticked & blank Execution Profile)
+            tdir2 = repo / "tasks" / "STAT-2"
+            tdir2.mkdir(parents=True)
+            (tdir2 / "01_requirement.md").write_text("- **Status**: COMPLETED\n", encoding="utf-8")
+            (tdir2 / "02_analysis_and_estimation.md").write_text(
+                "- **Execution Profile**: `CRITICAL` (Mechanism: payment)\n- **Dev ET**: 4.0h\n",
+                encoding="utf-8",
+            )
+            tdir3 = repo / "tasks" / "STAT-3"
+            tdir3.mkdir(parents=True)
+            (tdir3 / "01_requirement.md").write_text("- **Status**: INIT\n", encoding="utf-8")
+            (tdir3 / "02_analysis_and_estimation.md").write_text(
+                "- **Execution Profile**:   \n- **Dev ET**: 1.0h\n",
+                encoding="utf-8",
+            )
             r_st = subprocess.run([sys.executable, pt, "stats", "--repo", str(repo), "--days", "7", "--brain-dir", str(tmp), "--json"], text=True, capture_output=True)
             self.assertEqual(r_st.returncode, 0, r_st.stdout + r_st.stderr)
             sdata = json.loads(r_st.stdout)
-            self.assertEqual(sdata["count"], 1)
-            self.assertEqual(sdata["tasks"][0]["task"], "STAT-1")
-            self.assertEqual(sdata["tasks"][0]["et_hr"], 2.0)
+            self.assertEqual(sdata["count"], 3)
+            by_task = {t["task"]: t for t in sdata["tasks"]}
+            self.assertEqual(by_task["STAT-1"]["et_hr"], 2.0)
+            self.assertEqual(by_task["STAT-1"]["profile"], "BUILD")
+            self.assertEqual(by_task["STAT-2"]["profile"], "CRITICAL")
+            self.assertEqual(by_task["STAT-3"]["profile"], "?")
+
+            # 4. Verify lint_handover.py honors PT_LOCAL_CONFIG for forbidden_identity_terms
+            custom_cfg = Path(tmp) / "custom_local.json"
+            custom_cfg.write_text(json.dumps({"forbidden_identity_terms": ["customsecretco"]}), encoding="utf-8")
+            ho_cfg = Path(tmp) / "ho_cfg.md"
+            ho_cfg.write_text("Hi @QA,\n- Test customsecretco.qa@example.com on https://example.com\n", encoding="utf-8")
+            env_cfg = {k: v for k, v in os.environ.items() if k != "PT_FORBIDDEN_IDENTITY_TERMS"}
+            env_cfg["PT_LOCAL_CONFIG"] = str(custom_cfg)
+            r_cfg = subprocess.run([sys.executable, linter, str(ho_cfg)], env=env_cfg, text=True, capture_output=True)
+            self.assertNotEqual(r_cfg.returncode, 0, r_cfg.stdout)
+            self.assertIn("FORBIDDEN_IDENTITY_LEAK", r_cfg.stdout)
 
     def test_skill_json_tools_in_sync_and_cross_platform_guards(self):
         sj = json.loads((SKILL_ROOT / "skill.json").read_text(encoding="utf-8"))

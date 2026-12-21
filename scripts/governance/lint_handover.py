@@ -20,10 +20,15 @@ def load_forbidden_identity_terms():
     env_val = os.environ.get("PT_FORBIDDEN_IDENTITY_TERMS")
     if env_val is not None:
         return [t.strip() for t in env_val.split(",") if t.strip()]
-    for cand in (
+    candidates = []
+    env_cfg = os.environ.get("PT_LOCAL_CONFIG", "").strip()
+    if env_cfg:
+        candidates.append(os.path.expanduser(env_cfg))
+    candidates.extend([
         os.path.join(SKILL_ROOT, "config", "local.json"),
         os.path.expanduser("~/.config/process-task/local.json"),
-    ):
+    ])
+    for cand in candidates:
         if os.path.isfile(cand):
             try:
                 data = json.loads(open(cand, encoding="utf-8").read())

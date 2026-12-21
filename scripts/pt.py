@@ -1386,9 +1386,9 @@ def cmd_stats(args):
             p02 = os.path.join(tdir, "02_analysis_and_estimation.md")
             if os.path.isfile(p02):
                 txt02 = _read_text(p02, errors="ignore")
-                mp = re.search(r"Execution Profile\*\*\s*:\s*([A-Z/\- ]+)", txt02)
+                mp = re.search(r"Execution Profile\*\*\s*:\s*`?([A-Za-z][A-Za-z0-9/\-]*)", txt02)
                 if mp:
-                    profile = mp.group(1).strip().split()[0]
+                    profile = mp.group(1).strip().upper()
                 me = re.search(r"(?:Independent Engineering Estimate \(ET\)|Dev ET)\*\*\s*:\s*(?:Dev:\s*)?([0-9]+(?:\.[0-9]+)?)\s*h", txt02, re.IGNORECASE)
                 if me:
                     et_hr = float(me.group(1))
