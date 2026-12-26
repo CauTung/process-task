@@ -94,12 +94,12 @@ def check_file_hygiene(task_dir):
                     continue
                 rel = os.path.relpath(os.path.join(r, fn), task_dir).replace(os.sep, "/")
                 if fn.lower().endswith(script_or_source_exts):
-                    # Allow ONLY reusable ux_flow_*.js inside evidence/.probes/ (or legacy evidence/probes/)
-                    if re.match(r"^evidence/\.?probes/ux_flow_[A-Za-z0-9._-]+\.js$", rel):
+                    # Allow ONLY reusable ux_flow_*.{js,mjs,cjs} inside evidence/.probes/ (or legacy evidence/probes/)
+                    if re.match(r"^evidence/\.?probes/ux_flow_[A-Za-z0-9._-]+\.(?:js|mjs|cjs)$", rel):
                         continue
                     violations.append(
                         f"Illegal scratch/source file inside task folder: `{rel}`. "
-                        "Keep one-off scripts in `brain/<conversation-id>/scratch/` and reusable CDP flows strictly as `evidence/.probes/ux_flow_*.js`."
+                        "Keep one-off scripts in `brain/<conversation-id>/scratch/` and reusable CDP flows strictly as `evidence/.probes/ux_flow_*.{js,mjs}`."
                     )
     return violations
 
@@ -181,12 +181,25 @@ def parse_03_verdict_and_matrix(task_dir):
             if in_code_block:
                 continue
 
-            # Match Overall Verdict first (header line), else fallback to Verdict lines
-            if re.search(r"\b(?:Overall\s+)?Verdict\b", line, re.IGNORECASE) or "VERDICT:" in line.upper():
-                m = re.search(r"VERDICT:\s*([^\n`]+)", line, re.IGNORECASE)
-                if m:
-                    val = m.group(1).strip().rstrip("`").strip()
-                    if "overall verdict" in line.lower() and not overall_verdict:
+            # Match Overall Verdict / Overall Epic Verdict / Verdict header lines (with or without inner VERDICT: prefix)
+            m = re.match(
+                r"^\s*(?:[-*>#]+\s*)?(?:\*{1,2})?(?:Overall\s+(?:Epic\s+)?)?Verdict(?:\*{1,2})?\s*:\s*(.+)$",
+                line,
+                re.IGNORECASE,
+            )
+            if not m and "VERDICT:" in line.upper():
+                m = re.search(r"\bVERDICT:\s*([^\n]+)", line, re.IGNORECASE)
+            if m:
+                val = m.group(1).strip()
+                # Strip outer markdown bold/backtick wrappers while preserving internal backticks
+                for _ in range(2):
+                    if val.startswith("**") and val.endswith("**") and len(val) > 4:
+                        val = val[2:-2].strip()
+                    if val.startswith("`") and val.endswith("`") and len(val) > 2:
+                        val = val[1:-1].strip()
+                val = re.sub(r"^VERDICT:\s*", "", val, flags=re.IGNORECASE).strip()
+                if val:
+                    if re.search(r"\boverall\s+(?:epic\s+)?verdict\b", line, re.IGNORECASE) and not overall_verdict:
                         overall_verdict = val
                     verdict = val
 
@@ -346,6 +359,20 @@ def is_et_only_task(task_dir, status_01):
     return False
 
 
+def is_final_pass_verdict(v_upper):
+    return (
+        "READY / PASS" in v_upper
+        or "READY — WITH APPROVED EXCEPTIONS" in v_upper
+        or "READY - WITH APPROVED EXCEPTIONS" in v_upper
+        or (
+            bool(re.match(r"^PASS\b", v_upper))
+            and "PRE-CHECK" not in v_upper
+            and "PENDING" not in v_upper
+            and "NOT " not in v_upper
+        )
+    )
+
+
 def check_status_alignment(status_01, verdict_03, et_only=False):
     if et_only:
         return [] if status_01 else ["Missing Status in 01 (ET-ONLY task)"]
@@ -353,17 +380,61 @@ def check_status_alignment(status_01, verdict_03, et_only=False):
         return ["Missing Status in 01 or Verdict in 03"]
 
     errors = []
-    if re.search(r"\|\s*VERDICT:|\b[XY]/[XY]\s+PASS\b|<TASK_ID>", verdict_03, re.IGNORECASE):
+    if status_01.startswith("[") and "|" in status_01:
+        errors.append(f"Unreplaced template placeholder in `01` Status: `{status_01[:90]}`. Select one concrete status.")
+    if re.search(r"\|\s*(?:VERDICT:)?\s*(?:READY|IN PROGRESS|PRE-CHECK|BLOCKED)|\b[XY]/[XY]\s+PASS\b|<TASK_ID>", verdict_03, re.IGNORECASE):
         errors.append(f"Unreplaced template placeholder in `03` Verdict: `{verdict_03[:90]}`. Select one concrete verdict.")
 
     s_upper = status_01.upper()
     v_upper = verdict_03.upper()
+    final_ready = is_final_pass_verdict(v_upper)
 
-    if "COMPLETED" in s_upper and not ("READY / PASS" in v_upper or "READY — WITH APPROVED EXCEPTIONS" in v_upper):
-        errors.append(f"Status Mismatch: `01` claims COMPLETED, but `03` Verdict is `{verdict_03}`. premature completion forbidden.")
+    if "COMPLETED" in s_upper and not final_ready:
+        errors.append(f"Status Mismatch: `01` claims COMPLETED, but `03` Verdict is `{verdict_03}`. Premature completion forbidden.")
     if "PRE-CHECK PASS" in v_upper and "COMPLETED" in s_upper:
         errors.append(f"Status Mismatch: `03` is PRE-CHECK PASS (Awaiting deploy/data), but `01` is marked COMPLETED.")
+    if final_ready and "COMPLETED" not in s_upper:
+        errors.append(
+            f"Status Mismatch: `03` Verdict is `{verdict_03[:60]}`, but `01` Status is still `{status_01}` "
+            "(update `01` Status to `COMPLETED` or run `pt.py handover <ID>` to auto-sync)."
+        )
     return errors
+
+
+def check_feedback_ledger_warnings(task_dir, verdict_03):
+    warnings = []
+    v_upper = (verdict_03 or "").upper()
+    if not is_final_pass_verdict(v_upper):
+        return warnings
+    p02 = os.path.join(task_dir, "02_analysis_and_estimation.md")
+    fl = os.path.join(task_dir, "evidence", "sync", "feedback_ledger.json")
+    if not (os.path.isfile(p02) and os.path.isfile(fl)):
+        return warnings
+    try:
+        with open(p02, "r", encoding="utf-8", errors="ignore") as f2:
+            txt02 = f2.read()
+        has_real_delta = bool(re.search(r"^##+\s*7\.\s*Delta Plan", txt02, re.MULTILINE)) and "<Bucket>" not in txt02
+        if not has_real_delta:
+            return warnings
+        with open(fl, "r", encoding="utf-8", errors="ignore") as f_fl:
+            ledger = json.load(f_fl)
+        items = ledger.get("items", ledger) if isinstance(ledger, dict) else ledger
+        if isinstance(items, list):
+            untriaged = [
+                it for it in items
+                if isinstance(it, dict)
+                and it.get("status") == "pending"
+                and it.get("type") == "comment"
+                and not (it.get("triage_bucket") or it.get("classification"))
+            ]
+            if untriaged:
+                warnings.append(
+                    f"{len(untriaged)} pending comment(s) in `feedback_ledger.json` remain untriaged after Delta Plan "
+                    "(close via `pt.py feedback <ID> --resolve all --bucket \"Defect in Scope\" --round 2`)."
+                )
+    except Exception:
+        pass
+    return warnings
 
 
 def main():
@@ -389,9 +460,15 @@ def main():
     missing_evidence = check_evidence_file_existence(task_dir, evidence_links)
     alignment_errors = check_status_alignment(status_01, verdict_03, et_only=et_only)
     receipt_gaps = check_machine_receipts(task_dir, evidence_links, verdict_03)
+    warnings = check_feedback_ledger_warnings(task_dir, verdict_03)
 
     v_upper = (verdict_03 or "").upper()
-    is_precheck_or_blocked = et_only or ("PRE-CHECK PASS" in v_upper) or ("BLOCKED" in v_upper)
+    is_precheck_or_blocked = (
+        et_only
+        or ("PRE-CHECK PASS" in v_upper)
+        or ("BLOCKED" in v_upper)
+        or ("PENDING HUMAN CHECK" in v_upper)
+    )
 
     # Check incomplete criteria
     incomplete_criteria = []
@@ -417,11 +494,7 @@ def main():
     passed_checks = max(0, total_checks - len(gaps))
     score = round((passed_checks / total_checks) * 100) if total_checks > 0 else 0
 
-    is_handover_ready_verdict = (
-        "READY / PASS" in v_upper
-        or "READY — WITH APPROVED EXCEPTIONS" in v_upper
-        or "READY - WITH APPROVED EXCEPTIONS" in v_upper
-    )
+    is_handover_ready_verdict = is_final_pass_verdict(v_upper)
     if len(gaps) == 0 and is_handover_ready_verdict:
         readiness = "READY_FOR_HANDOVER"
     elif len(gaps) == 0 and is_precheck_or_blocked:
@@ -438,18 +511,22 @@ def main():
         "total_criteria": len(criteria),
         "verified_evidence_files": len(evidence_links) - len(missing_evidence),
         "total_gaps": len(gaps),
-        "gaps": gaps
+        "gaps": gaps,
+        "warnings": warnings,
     }
 
     if args.json:
         print(json.dumps(report, indent=2))
-        sys.exit(0 if readiness == "READY_FOR_HANDOVER" else 1)
+        sys.exit(0 if readiness in ("READY_FOR_HANDOVER", "GATE_VERIFIED") else 1)
 
     print(f"=== TASK HEALTH & READINESS AUDIT: [{readiness}] ({score}%) ===")
     print(f"Task Folder   : {os.path.basename(task_dir)}")
     print(f"01 Status     : {status_01 or '[Not Found]'}")
     print(f"03 Verdict    : {verdict_03 or '[Not Found]'}")
     print(f"Living Matrix : {len(criteria)} criteria evaluated | {len(evidence_links)} evidence files checked\n")
+
+    for w in warnings:
+        print(f"[Notice] {w}")
 
     if not gaps and is_handover_ready_verdict:
         print("[OK] File hygiene: 100% canonical.")

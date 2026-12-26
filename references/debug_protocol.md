@@ -1,6 +1,6 @@
 # Systematic Debugging Protocol
 
-Part of the Two-Gate protocol referenced by [`SKILL.md`](../SKILL.md). Index: [`two_gate_review.md`](two_gate_review.md).
+Part of the Two-Gate protocol referenced by [`SKILL.md`](../SKILL.md) (do not load index `two_gate_review.md` separately).
 
 ## 4. Systematic Debugging Protocol (Diagnosis + Execution Loop)
 

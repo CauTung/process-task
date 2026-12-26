@@ -46,7 +46,7 @@ def detect_base_branch(repo_dir):
             check=False
         )
         remotes = b_res.stdout
-        for candidate in ["production", "development", "staging", "main", "master", "dev"]:
+        for candidate in ["staging", "development", "main", "master", "dev", "production"]:
             if f"origin/{candidate}" in remotes:
                 return candidate
     except Exception:

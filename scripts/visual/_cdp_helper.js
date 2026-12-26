@@ -296,6 +296,41 @@ function resolveRepoBrowserCdp(repoDir, autoStart = true) {
   return { cdpUrl, source: `repo-browser-session (${found.repoDir})` };
 }
 
+async function resolveTmpRepoBrowserCdp(repoDir) {
+  const found = findDotBrowserScript(repoDir);
+  if (!found) return null;
+
+  const { chromeSh } = found;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const port = await pickEphemeralPort();
+    const env = Object.assign({}, process.env, {
+      BROWSER_HEADLESS: process.env.BROWSER_HEADLESS || '1',
+      BROWSER_TMP_PROFILE: '1',
+      BROWSER_CDP_PORT: String(port),
+      BROWSER_URL: 'about:blank',
+    });
+    try {
+      execShellScript(chromeSh, ['start'], { env, stdio: 'pipe' });
+      const cdpOut = execShellScript(chromeSh, ['cdp-url'], { env, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
+      const cdpUrl = normalizeCdpBaseUrl(cdpOut) || `http://127.0.0.1:${port}`;
+      const stopTmp = () => {
+        try { execShellScript(chromeSh, ['stop'], { env, stdio: 'ignore' }); } catch (_) {}
+      };
+      return {
+        cdpUrl,
+        source: `repo-browser-session-tmp (${found.repoDir}:${port})`,
+        stopTmp,
+      };
+    } catch (err) {
+      try { execShellScript(chromeSh, ['stop'], { env, stdio: 'ignore' }); } catch (_) {}
+      if (attempt === 2) {
+        throw new Error(`Failed to launch throwaway BROWSER_TMP_PROFILE=1 session in ${found.repoDir}: ${err.message}`);
+      }
+    }
+  }
+  return null;
+}
+
 function pickEphemeralPort() {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
@@ -314,14 +349,25 @@ async function openCdpSession(options = {}) {
   const explicitCdp = normalizeCdpBaseUrl(options.cdp || getArgFrom(argv, '--cdp') || process.env.BROWSER_CDP_URL);
   const repoDir = options.repoDir || getArgFrom(argv, '--repo') || process.cwd();
   const noAutoStart = options.noAutoStart || argv.includes('--no-auto-start');
+  const tmpProfile = Boolean(options.tmpProfile || argv.includes('--tmp-profile'));
   const width = options.width || 1440;
   const height = options.height || 900;
 
   let cdpBaseUrl = explicitCdp;
   let source = explicitCdp ? 'explicit-cdp' : 'ephemeral-headless';
   let ephemeralChrome = null;
+  let stopTmpSession = null;
 
-  if (!cdpBaseUrl) {
+  if (!cdpBaseUrl && tmpProfile) {
+    const tmpCdp = await resolveTmpRepoBrowserCdp(repoDir);
+    if (tmpCdp) {
+      cdpBaseUrl = tmpCdp.cdpUrl;
+      source = tmpCdp.source;
+      stopTmpSession = tmpCdp.stopTmp;
+    }
+  }
+
+  if (!cdpBaseUrl && !tmpProfile) {
     const repoCdp = resolveRepoBrowserCdp(repoDir, !noAutoStart);
     if (repoCdp) {
       cdpBaseUrl = repoCdp.cdpUrl;
@@ -360,6 +406,7 @@ async function openCdpSession(options = {}) {
   const page = targets.find((t) => t.type === 'page');
   if (!page || !page.webSocketDebuggerUrl) {
     if (ephemeralChrome) ephemeralChrome.kill('SIGKILL');
+    if (stopTmpSession) stopTmpSession();
     throw new Error(`No page target found at CDP endpoint: ${cdpBaseUrl}`);
   }
 
@@ -407,12 +454,15 @@ async function openCdpSession(options = {}) {
     if (ephemeralChrome) {
       try { ephemeralChrome.kill('SIGKILL'); } catch (_) {}
     }
+    if (stopTmpSession) {
+      stopTmpSession();
+    }
   }
 
   return {
     cdpBaseUrl,
     source,
-    isPersistent: !ephemeralChrome,
+    isPersistent: !ephemeralChrome && !stopTmpSession,
     send,
     onEvent,
     setViewport,
@@ -461,16 +511,18 @@ function classifyErrorSource(entryUrl, targetUrl) {
   }
 }
 
-function extractExceptionUrl(exceptionDetails) {
-  if (!exceptionDetails) return '';
-  if (exceptionDetails.url && exceptionDetails.url.startsWith('http')) return exceptionDetails.url;
-  const frames = exceptionDetails.stackTrace && Array.isArray(exceptionDetails.stackTrace.callFrames)
-    ? exceptionDetails.stackTrace.callFrames
-    : [];
+function extractStackUrl(stackTrace) {
+  const frames = stackTrace && Array.isArray(stackTrace.callFrames) ? stackTrace.callFrames : [];
   for (const frame of frames) {
     if (frame && frame.url && frame.url.startsWith('http')) return frame.url;
   }
   return '';
+}
+
+function extractExceptionUrl(exceptionDetails) {
+  if (!exceptionDetails) return '';
+  if (exceptionDetails.url && exceptionDetails.url.startsWith('http')) return exceptionDetails.url;
+  return extractStackUrl(exceptionDetails.stackTrace);
 }
 
 async function navigateAndWait(send, onEvent, url, opts = {}) {
@@ -516,13 +568,20 @@ function buildLiveUrl(rawUrl) {
   }
 }
 
-async function purgePreviewSession(send, origin) {
-  await send('Network.clearBrowserCookies');
-  if (origin) {
-    try {
-      await send('Storage.clearDataForOrigin', { origin, storageTypes: 'all' });
-    } catch (_) {}
-  }
+async function clearPreviewCookiesOnly(send) {
+  try {
+    const res = await send('Network.getAllCookies');
+    const cookies = (res && Array.isArray(res.cookies)) ? res.cookies : [];
+    for (const c of cookies) {
+      if (c && c.name && /preview_theme|_shopify_s_p/i.test(c.name)) {
+        await send('Network.deleteCookies', {
+          name: c.name,
+          domain: c.domain,
+          path: c.path || '/',
+        }).catch(() => {});
+      }
+    }
+  } catch (_) {}
   await send('Runtime.evaluate', {
     expression: `(() => {
       document.cookie.split(';').forEach(c => {
@@ -533,6 +592,21 @@ async function purgePreviewSession(send, origin) {
       });
     })()`,
   }).catch(() => {});
+}
+
+async function purgePreviewSession(send, origin, opts = {}) {
+  if (opts && opts.isPersistent) {
+    // Global Rule #3 Iron Law: NEVER blanket clearBrowserCookies on persistent .browser/profile
+    await clearPreviewCookiesOnly(send);
+    return;
+  }
+  await send('Network.clearBrowserCookies');
+  if (origin) {
+    try {
+      await send('Storage.clearDataForOrigin', { origin, storageTypes: 'all' });
+    } catch (_) {}
+  }
+  await clearPreviewCookiesOnly(send);
 }
 
 async function runActions(send, actions) {
@@ -679,9 +753,11 @@ module.exports = {
   dismissObstructions,
   OBSTRUCTION_DISMISS_EXPRESSION,
   classifyErrorSource,
+  extractStackUrl,
   extractExceptionUrl,
   navigateAndWait,
   runActions,
   buildLiveUrl,
+  clearPreviewCookiesOnly,
   purgePreviewSession,
 };

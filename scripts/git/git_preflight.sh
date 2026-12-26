@@ -2,19 +2,37 @@
 # ==============================================================================
 # git_preflight.sh - Git Working Tree & Branch Pre-flight Guard
 # Part of process-task skill (Antigravity Customization)
-# Usage: ./scripts/git/git_preflight.sh <EXPECTED_BRANCH> [BASE_BRANCH]
+# Usage: ./scripts/git/git_preflight.sh [--repo REPO_DIR] <EXPECTED_BRANCH> [BASE_BRANCH]
 # ==============================================================================
 
 set -euo pipefail
 
-if [ $# -lt 1 ]; then
-    echo "Usage: $0 <EXPECTED_BRANCH> [BASE_BRANCH]"
+REPO_DIR=""
+POSITIONAL=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --repo) REPO_DIR="${2:-}"; shift 2 ;;
+        -h|--help)
+            echo "Usage: $0 [--repo REPO_DIR] <EXPECTED_BRANCH> [BASE_BRANCH]"
+            echo "Example: $0 --repo /path/to/repo TASK-1024 main"
+            exit 0
+            ;;
+        *) POSITIONAL+=("$1"); shift ;;
+    esac
+done
+
+if [ "${#POSITIONAL[@]}" -lt 1 ]; then
+    echo "Usage: $0 [--repo REPO_DIR] <EXPECTED_BRANCH> [BASE_BRANCH]"
     echo "Example: $0 TASK-1024 main"
     exit 1
 fi
 
-EXPECTED_BRANCH="$1"
-BASE_BRANCH="${2:-main}"
+if [ -n "$REPO_DIR" ]; then
+    cd "$REPO_DIR"
+fi
+
+EXPECTED_BRANCH="${POSITIONAL[0]}"
+BASE_BRANCH="${POSITIONAL[1]:-main}"
 
 if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     echo "Error: Current directory is not a git repository." >&2

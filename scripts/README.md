@@ -8,7 +8,7 @@ Modular, deterministic utility scripts supporting the 3-lens execution and verif
 
 ```text
 scripts/
-├── pt.py             # Unified CLI orchestrator (init, check-local, check-ui, check-perf, check-api, check-db, handover, restore)
+├── pt.py             # Unified CLI orchestrator (init, preflight, feedback, check-local, check-ui, check-perf, check-api, check-db, handover, restore, stats, doctor)
 ├── syntax/           # Template syntax & markup AST linters (Liquid, Handlebars, etc.)
 ├── visual/           # Visual regression, Web Vitals/leak CDP profiler, responsive screenshots & CSS DNA
 ├── perf/             # Multi-layer performance & leak profiler (Web, CLI/Docker bench, bundle/image delta, container stats)
@@ -26,12 +26,12 @@ scripts/
 
 | Task Signal in `00` / `01` / ACs | Required `pt.py` Flags |
 | :--- | :--- |
-| Responsive UI / carousel / sticky / drawer / PDP *(default)* | `check-ui` (Dual-Fresh `375px` + `1440px` + passive CLS + `broken_videos`; auto Live diff on errors) |
+| Responsive UI / carousel / sticky / drawer / PDP *(default)* | `check-ui` (Dual-Fresh `375px` + `1440px` + passive CLS + `broken_videos`; auto `BROWSER_TMP_PROFILE=1` on `--mode live` & Live diff; `--persistent-profile` for B2B live auth) |
 | Pure CSS/copy tweak on 1 viewport (`FAST` only) | `check-ui --single-load` or `--viewport 375\|1440` (~5s) |
 | Toggle / hover / modal / keyboard / scroll | `check-ui --action`: `click:<sel>`, `hover:<sel>`, `press:Escape`, `scroll-y:<px>`, `type:<sel>=<v>`, `wait:<ms>` + `--expect-visible`/`--expect-hidden`/`--expect-text`/`--assert-scroll-preserved` |
 | AJAX / SPA / Empty-data / Live isolation | `check-ui --assert-no-reload` / `--expect-absent "<sel>"` |
 | Analytics / GA4 / `dataLayer` / Geometry | `check-ui --expect-event "<name[:count]>"` / `--order` / `--nowrap --count N` / `--single-line` |
-| Multi-step UX / Batch sweep (5–25 URLs) | `check-ui --flow evidence/.probes/ux_flow_<name>.js` / `--urls-file evidence/.probes/urls.txt` |
+| Multi-step UX / Batch sweep (5–25 URLs) | `check-ui --flow evidence/.probes/ux_flow_<name>.{js,mjs}` / `--urls-file evidence/.probes/urls.txt` |
 | Design-Oracle parity / Boundary widths | `check-ui --oracle-url <U> --oracle-selectors "body,h1,.btn" --breakpoints 640,641,900,901,1100,1101` |
 | Perf / CWV / Leak / Bundle / Docker RAM | `check-perf --url <U> --compare-live [--mobile-throttle] [--block-third-party] [--leak-cycles 5]` / `--cmd "..." --baseline-cmd "..."` / `--bundle --docker-stats` |
 | REST / GraphQL / AuthZ / Race / GTM | `check-api <U> [--auth-matrix m.json] [--race-once 5] [--baseline-url <B>] [--probe-auth-guard] [--runs 20]` / `--gtm-live <L> --gtm-staging <S>` |
@@ -58,7 +58,7 @@ Automated visual QA, headless Chrome CDP automation, and visual regression detec
 - [`audit_ui_page.js`](visual/audit_ui_page.js): Audits horizontal overflow (X scroll leaks), broken images, broken videos, distorted aspect ratios, touch target sizing ($\ge 44\text{px}$), and console errors. Supports component-scoped auditing via `--selector`.
 - [`capture_responsive_viewports.sh`](visual/capture_responsive_viewports.sh): Captures responsive snapshots across mobile (360px–430px), tablet (768px), and desktop (1440px) using declarative presets from `presets/responsive_viewports.json`.
 - [`diff_visual_snapshots.py`](visual/diff_visual_snapshots.py): Computes pixel-level mismatch percentages between baseline and candidate screenshots, highlights bounding boxes of layout shifts, and creates side-by-side tri-panel proof images.
-- [`sanitize_browser_session.js`](visual/sanitize_browser_session.js): Purges preview cookies (`preview_theme_id`), asserts live theme role (`role === "main"`), clears session storage, and dismisses obstructing cookie banners or popups before capturing clean visual proof.
+- [`sanitize_browser_session.js`](visual/sanitize_browser_session.js): Launches an isolated throwaway `BROWSER_TMP_PROFILE=1` session on `--mode live` (or strips only preview cookies under `--persistent-profile`, never wiping `.browser/profile` logins), asserts live theme role (`role === "main"`), and dismisses obstructing overlays before capturing clean visual proof.
 - [`extract_reference_styles.js`](visual/extract_reference_styles.js): Inspects live canonical UI components via Chrome CDP and extracts computed typography, spacing, dimensions, and colors for DNA Anchoring.
 
 ### 3. `perf/` & `data/` (Performance, Memory & Database Safety)
@@ -85,7 +85,7 @@ Orchestration of canonical task files (`01`, `02`, `03`), project discovery, Doc
 - [`audit_task_health.py`](governance/audit_task_health.py): Evaluates task completion, canonical file hygiene, evidence veracity, and status synchronization.
 - [`lint_handover.py`](governance/lint_handover.py): Validates QA/Client handover comments against skill conventions (zero emoji, non-technical steps, specific test links, action required blocks).
 - [`scaffold_task.sh`](governance/scaffold_task.sh): Bootstraps task directory tree and Phase A–B canonical templates (`01_requirement.md`, `02_analysis_and_estimation.md`; `03_verification_and_handover.md` is created lazily on Phase C `pt.py check-*` or via `--with-03`).
-- [`triage_feedback.py`](governance/triage_feedback.py): Ingests stakeholder feedback items and generates structured Delta Plans conforming to `schemas/feedback_ledger.schema.json`.
+- [`triage_feedback.py`](governance/triage_feedback.py): Ingests `task-sync` `feedback_ledger.json` items (`comment`, `attachment_added`, `description_change`), resolves/classifies items into the 5 canonical buckets (`--resolve`, `--bucket`, `--round`), and generates structured Delta Plans conforming to `schemas/feedback_ledger.schema.json`.
 
 ### 9. Schemas, Config & Presets
 - **Schemas**: `schemas/api_receipt.schema.json`, `schemas/audit_receipt.schema.json`, `schemas/blast_radius_receipt.schema.json`, `schemas/feedback_ledger.schema.json`, `schemas/visual_diff_receipt.schema.json`.

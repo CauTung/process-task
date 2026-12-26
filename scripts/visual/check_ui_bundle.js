@@ -11,15 +11,17 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const { pathToFileURL } = require('url');
 const {
   openCdpSession,
   dismissObstructions,
   classifyErrorSource,
+  extractStackUrl,
   extractExceptionUrl,
   navigateAndWait,
   runActions,
   buildLiveUrl,
-  purgePreviewSession,
+  clearPreviewCookiesOnly,
 } = require('./_cdp_helper');
 
 const CLS_OBSERVER_SCRIPT = `
@@ -84,6 +86,8 @@ function parseArgs(argv) {
     singleLine: null,
     visibleInViewport: null,
     dualContext: false,
+    tmpProfile: false,
+    persistentProfile: false,
     breakpoints: [],
     oracleUrl: null,
     oracleSelectors: null,
@@ -146,6 +150,8 @@ function parseArgs(argv) {
     else if (a === '--single-line' && argv[i + 1]) opts.singleLine = argv[++i];
     else if (a === '--visible-in-viewport' && argv[i + 1]) opts.visibleInViewport = argv[++i];
     else if (a === '--dual-context') opts.dualContext = true;
+    else if (a === '--tmp-profile') opts.tmpProfile = true;
+    else if (a === '--persistent-profile') opts.persistentProfile = true;
   }
 
   return opts;
@@ -729,6 +735,7 @@ function buildContextAuditReport(checkResults, consoleMessages, thirdPartyWarnin
       broken_images: checkResults.broken_images,
       broken_videos: brokenVideos,
       console_errors: consoleMessages.slice(0, 5),
+      _all_console_errors: consoleMessages.slice(),
       ux_assertions: uxAssertions,
       geometry: geoChecks,
       touch_target_violations: checkResults.touch_target_violations,
@@ -759,10 +766,23 @@ async function main() {
   const thresholds = loadThresholds();
   if (opts.shotsDir) fs.mkdirSync(opts.shotsDir, { recursive: true });
 
-  const flowFn = (() => {
+  const flowFn = await (async () => {
     if (!opts.flow) return null;
     const flowPath = path.resolve(opts.flow);
-    const mod = require(flowPath);
+    let mod;
+    if (flowPath.endsWith('.mjs')) {
+      mod = await import(pathToFileURL(flowPath).href);
+    } else {
+      try {
+        mod = require(flowPath);
+      } catch (err) {
+        if (err && err.code === 'ERR_REQUIRE_ESM') {
+          mod = await import(pathToFileURL(flowPath).href);
+        } else {
+          throw err;
+        }
+      }
+    }
     const fn = typeof mod === 'function' ? mod : mod.default || mod.run;
     if (typeof fn !== 'function') throw new Error(`--flow module must export an async function: ${flowPath}`);
     return fn;
@@ -771,25 +791,37 @@ async function main() {
   const startW = dualFresh ? 375 : (opts.viewport || opts.actionViewport || (opts.actions.length > 0 || flowFn ? 1440 : 375));
   const startH = startW <= 430 ? 667 : 900;
 
-  const session = await openCdpSession({ repoDir: opts.repo, cdp: opts.cdp, width: startW, height: startH });
+  // Global Rule #3: Live checks default to an isolated throwaway BROWSER_TMP_PROFILE=1 session
+  // so persistent .browser/profile never loses storefront passwords, B2B logins, or preview cookies.
+  const useTmpForPrimary = Boolean(
+    opts.tmpProfile || (mode === 'live' && !isLocal && !opts.persistentProfile && !opts.cdp)
+  );
+  const session = await openCdpSession({
+    repoDir: opts.repo,
+    cdp: opts.cdp,
+    width: startW,
+    height: startH,
+    tmpProfile: useTmpForPrimary,
+  });
   const { send, onEvent, setViewport } = session;
 
   let activeConsoleErrors = [];
   let activeThirdPartyWarnings = [];
   let totalLoads = 0;
 
-  try {
-    onEvent((msg) => {
+  function registerConsoleListener(listenFn, getRefUrl, getErrorsArr, getWarningsArr) {
+    return listenFn((msg) => {
+      const refUrl = getRefUrl();
       if (msg.method === 'Runtime.exceptionThrown') {
         const details = msg.params?.exceptionDetails;
         const desc = details?.exception?.description || details?.text || 'Uncaught JS exception';
         const firstLine = String(desc).split('\n')[0];
         const scriptUrl = extractExceptionUrl(details);
         const formatted = scriptUrl ? `${firstLine} (${scriptUrl.substring(0, 120)})` : firstLine;
-        if (scriptUrl && classifyErrorSource(scriptUrl, opts.url) === 'third-party') {
-          activeThirdPartyWarnings.push(formatted);
+        if (scriptUrl && classifyErrorSource(scriptUrl, refUrl) === 'third-party') {
+          getWarningsArr().push(formatted);
         } else {
-          activeConsoleErrors.push(formatted);
+          getErrorsArr().push(formatted);
         }
         return;
       }
@@ -801,18 +833,31 @@ async function main() {
         const textUrls = String(entry.text || '').match(/https?:\/\/[^\s'"`)]+/g) || [];
         const isCorsOrPolicy = /CORS policy|Permissions policy|Content Security Policy|blocked by/i.test(entry.text || '');
         const isThirdParty =
-          (entryUrl && classifyErrorSource(entryUrl, opts.url) === 'third-party') ||
-          ((entry.source === 'security' || isCorsOrPolicy) && textUrls.some((u) => classifyErrorSource(u, opts.url) === 'third-party'));
+          (entryUrl && classifyErrorSource(entryUrl, refUrl) === 'third-party') ||
+          ((entry.source === 'security' || isCorsOrPolicy) && textUrls.some((u) => classifyErrorSource(u, refUrl) === 'third-party'));
         if (['network', 'security', 'violation', 'javascript'].includes(entry.source) && isThirdParty) {
-          activeThirdPartyWarnings.push(formatted);
+          getWarningsArr().push(formatted);
         } else {
-          activeConsoleErrors.push(formatted);
+          getErrorsArr().push(formatted);
         }
+        return;
       }
       if (msg.method === 'Runtime.consoleAPICalled' && msg.params?.type === 'error') {
-        activeConsoleErrors.push(msg.params.args.map(a => a.value || a.description).join(' '));
+        const text = (msg.params.args || []).map((a) => a.value ?? a.description ?? '').join(' ').trim();
+        if (!text) return;
+        const stackUrl = extractStackUrl(msg.params.stackTrace);
+        const formatted = stackUrl ? `${text} (${stackUrl.substring(0, 120)})` : text;
+        if (stackUrl && classifyErrorSource(stackUrl, refUrl) === 'third-party') {
+          getWarningsArr().push(formatted);
+        } else {
+          getErrorsArr().push(formatted);
+        }
       }
     });
+  }
+
+  try {
+    registerConsoleListener(onEvent, () => opts.url, () => activeConsoleErrors, () => activeThirdPartyWarnings);
 
     await send('Network.enable');
     await send('Page.enable');
@@ -820,9 +865,9 @@ async function main() {
     await send('Log.enable');
     await send('Page.addScriptToEvaluateOnNewDocument', { source: CLS_OBSERVER_SCRIPT });
 
-    if (mode === 'live') {
-      await send('Network.clearBrowserCookies');
-      await send('Storage.clearDataForOrigin', { origin: parsedUrl.origin, storageTypes: 'all' });
+    if (mode === 'live' && session.isPersistent) {
+      // Only strip preview_theme cookies when explicitly running --persistent-profile on Live
+      await clearPreviewCookiesOnly(send);
     }
 
     async function loadAndVerify(contextName, w, h, dpr, isMobile, runProbeGate, targetUrl = opts.url) {
@@ -1227,10 +1272,9 @@ async function main() {
 
     let liveBaselineSummary = null;
     const targetLiveUrl = opts.liveUrl || buildLiveUrl(opts.url);
-    if (mode === 'preview' && !isLocal && !opts.noAutoLiveDiff && targetLiveUrl !== opts.url && (opts.compareLive || previewHasReconcilableIssues)) {
-      totalLoads++;
-      activeConsoleErrors = [];
-      activeThirdPartyWarnings = [];
+    // Run Live Baseline Diff in an isolated throwaway BROWSER_TMP_PROFILE=1 session so persistent
+    // .browser/profile keeps its preview & login cookies, AND --theme-id clean URLs still diff against Live!
+    if (mode === 'preview' && !isLocal && !opts.noAutoLiveDiff && (opts.compareLive || previewHasReconcilableIssues)) {
       const failingEntries = Object.entries(contextsOut).filter(([, ctx]) => {
         const b = ctx.summary.breakdown;
         return b.console_errors > 0 || b.broken_images > 0 || b.broken_videos > 0 || b.horizontal_overflow > 0;
@@ -1239,100 +1283,132 @@ async function main() {
       const refVp = refEntry?.[1]?.viewport || { width: 1440, height: 900, dpr: 1 };
       const refIsMobile = refVp.width <= 768;
       const refActions = opts.actions.concat(refIsMobile ? opts.mobileActions : opts.desktopActions);
-      await setViewport(refVp.width, refVp.height, refVp.dpr || (refIsMobile ? 2 : 1), refIsMobile);
-      await purgePreviewSession(send, new URL(targetLiveUrl).origin);
-      await navigateAndWait(send, onEvent, targetLiveUrl, { timeoutMs: 9000, settleMs: 650 });
-      const liveEnvRes = await send('Runtime.evaluate', {
-        expression: `(() => ({
-          shopifyTheme: window.Shopify && window.Shopify.theme ? window.Shopify.theme : null,
-          hasPreviewCookie: /preview_theme_id/i.test(document.cookie || '')
-        }))()`,
-        returnByValue: true,
-      });
-      const liveEnv = liveEnvRes.result.value || {};
-      const liveClean = !liveEnv.hasPreviewCookie && (!liveEnv.shopifyTheme || liveEnv.shopifyTheme.role === 'main');
-      if (liveClean) {
-        await dismissObstructions(send);
-        if (refActions.length > 0) {
-          await runActions(send, refActions).catch(() => {});
-        }
-        const liveDom = await evaluateDomAudit(send, opts, thresholds);
-        const liveErrSet = new Set(activeConsoleErrors.map(normErrSig));
-        const liveBrokenImgSet = new Set((liveDom.broken_images || []).map((i) => normErrSig(i.src)));
-        const liveBrokenVidSet = new Set((liveDom.broken_videos || []).map((v) => normErrSig(v.src)));
-        const liveOverflow = Boolean(liveDom.horizontal_overflow?.detected);
+      const liveConsoleErrors = [];
+      const liveThirdPartyWarns = [];
+      let liveSession = null;
+      try {
+        liveSession = await openCdpSession({
+          repoDir: opts.repo,
+          width: refVp.width,
+          height: refVp.height,
+          tmpProfile: true,
+        });
+        registerConsoleListener(liveSession.onEvent, () => targetLiveUrl, () => liveConsoleErrors, () => liveThirdPartyWarns);
+        await liveSession.send('Network.enable');
+        await liveSession.send('Page.enable');
+        await liveSession.send('Runtime.enable');
+        await liveSession.send('Log.enable');
+        await liveSession.setViewport(refVp.width, refVp.height, refVp.dpr || (refIsMobile ? 2 : 1), refIsMobile);
+        totalLoads++;
+        await navigateAndWait(liveSession.send, liveSession.onEvent, targetLiveUrl, { timeoutMs: 9000, settleMs: 650 });
+        const liveEnvRes = await liveSession.send('Runtime.evaluate', {
+          expression: `(() => ({
+            shopifyTheme: window.Shopify && window.Shopify.theme ? window.Shopify.theme : null,
+            hasPreviewCookie: /preview_theme_id/i.test(document.cookie || '')
+          }))()`,
+          returnByValue: true,
+        });
+        const liveEnv = liveEnvRes.result.value || {};
+        const liveClean = !liveEnv.hasPreviewCookie && (!liveEnv.shopifyTheme || liveEnv.shopifyTheme.role === 'main');
+        if (liveClean) {
+          await dismissObstructions(liveSession.send);
+          if (refActions.length > 0) {
+            await runActions(liveSession.send, refActions).catch(() => {});
+          }
+          const liveDom = await evaluateDomAudit(liveSession.send, opts, thresholds);
+          const liveErrSet = new Set(liveConsoleErrors.map(normErrSig));
+          const liveBrokenImgSet = new Set((liveDom.broken_images || []).map((i) => normErrSig(i.src)));
+          const liveBrokenVidSet = new Set((liveDom.broken_videos || []).map((v) => normErrSig(v.src)));
+          const liveOverflow = Boolean(liveDom.horizontal_overflow?.detected);
 
-        let movedTotal = 0;
-        for (const ctx of Object.values(contextsOut)) {
-          const preExisting = [];
-          const keptConsole = [];
-          for (const ce of ctx.checks.console_errors || []) {
-            if (liveErrSet.has(normErrSig(ce))) {
-              preExisting.push({ category: 'console_error', detail: ce });
+          let movedTotal = 0;
+          for (const ctx of Object.values(contextsOut)) {
+            const preExisting = [];
+            const keptConsole = [];
+            const fullConsole = ctx.checks._all_console_errors || ctx.checks.console_errors || [];
+            for (const ce of fullConsole) {
+              if (liveErrSet.has(normErrSig(ce))) {
+                preExisting.push({ category: 'console_error', detail: ce });
+                movedTotal++;
+              } else {
+                keptConsole.push(ce);
+              }
+            }
+            ctx.checks._all_console_errors = keptConsole;
+            ctx.checks.console_errors = keptConsole.slice(0, 5);
+            ctx.summary.breakdown.console_errors = keptConsole.length;
+
+            if (ctx.checks.horizontal_overflow?.detected && liveOverflow) {
+              preExisting.push({ category: 'horizontal_overflow', detail: `Live also overflows (${liveDom.horizontal_overflow.scroll_width}>${liveDom.horizontal_overflow.client_width})` });
+              ctx.checks.horizontal_overflow.detected = false;
+              ctx.summary.breakdown.horizontal_overflow = 0;
               movedTotal++;
-            } else {
-              keptConsole.push(ce);
             }
-          }
-          ctx.checks.console_errors = keptConsole;
-          ctx.summary.breakdown.console_errors = keptConsole.length;
 
-          if (ctx.checks.horizontal_overflow?.detected && liveOverflow) {
-            preExisting.push({ category: 'horizontal_overflow', detail: `Live also overflows (${liveDom.horizontal_overflow.scroll_width}>${liveDom.horizontal_overflow.client_width})` });
-            ctx.checks.horizontal_overflow.detected = false;
-            ctx.summary.breakdown.horizontal_overflow = 0;
-            movedTotal++;
-          }
-
-          if ((ctx.checks.broken_images || []).length > 0) {
-            const keptImgs = [];
-            for (const bi of ctx.checks.broken_images) {
-              if (liveBrokenImgSet.has(normErrSig(bi.src))) {
-                preExisting.push({ category: 'broken_image', detail: bi.src });
-                movedTotal++;
-              } else keptImgs.push(bi);
+            if ((ctx.checks.broken_images || []).length > 0) {
+              const keptImgs = [];
+              for (const bi of ctx.checks.broken_images) {
+                if (liveBrokenImgSet.has(normErrSig(bi.src))) {
+                  preExisting.push({ category: 'broken_image', detail: bi.src });
+                  movedTotal++;
+                } else keptImgs.push(bi);
+              }
+              ctx.checks.broken_images = keptImgs;
+              ctx.summary.breakdown.broken_images = keptImgs.length;
             }
-            ctx.checks.broken_images = keptImgs;
-            ctx.summary.breakdown.broken_images = keptImgs.length;
-          }
 
-          if ((ctx.checks.broken_videos || []).length > 0) {
-            const keptVids = [];
-            for (const bv of ctx.checks.broken_videos) {
-              if (liveBrokenVidSet.has(normErrSig(bv.src))) {
-                preExisting.push({ category: 'broken_video', detail: bv.src });
-                movedTotal++;
-              } else keptVids.push(bv);
+            if ((ctx.checks.broken_videos || []).length > 0) {
+              const keptVids = [];
+              for (const bv of ctx.checks.broken_videos) {
+                if (liveBrokenVidSet.has(normErrSig(bv.src))) {
+                  preExisting.push({ category: 'broken_video', detail: bv.src });
+                  movedTotal++;
+                } else keptVids.push(bv);
+              }
+              ctx.checks.broken_videos = keptVids;
+              ctx.summary.breakdown.broken_videos = keptVids.length;
             }
-            ctx.checks.broken_videos = keptVids;
-            ctx.summary.breakdown.broken_videos = keptVids.length;
-          }
 
-          ctx.checks.pre_existing_live = preExisting;
-          ctx.summary.breakdown.pre_existing_live = preExisting.length;
-          // Recompute context blocking issues
-          const b = ctx.summary.breakdown;
-          const clsHigh = (typeof ctx.cls === 'number' ? ctx.cls : 0) > (thresholds.maximum_cls_threshold || 0.25);
-          ctx.summary.total_issues = b.scope_error + b.horizontal_overflow + b.broken_images + b.broken_videos +
-            b.distorted_images + b.console_errors + b.ux_assertion_failures + b.geometry_failures +
-            (opts.strictA11y ? (b.undersized_touch_targets + (clsHigh ? 1 : 0)) : 0) +
-            (opts.strictConsole ? b.third_party_network_warnings : 0);
-          ctx.summary.verdict = ctx.summary.total_issues > 0 ? 'FAIL' : (ctx.summary.total_warnings > 0 ? 'PASS_WITH_WARNINGS' : 'PASS');
+            ctx.checks.pre_existing_live = preExisting;
+            ctx.summary.breakdown.pre_existing_live = preExisting.length;
+            const b = ctx.summary.breakdown;
+            const clsHigh = (typeof ctx.cls === 'number' ? ctx.cls : 0) > (thresholds.maximum_cls_threshold || 0.25);
+            ctx.summary.total_issues = b.scope_error + b.horizontal_overflow + b.broken_images + b.broken_videos +
+              b.distorted_images + b.console_errors + b.ux_assertion_failures + b.geometry_failures +
+              (opts.strictA11y ? (b.undersized_touch_targets + (clsHigh ? 1 : 0)) : 0) +
+              (opts.strictConsole ? b.third_party_network_warnings : 0);
+            ctx.summary.verdict = ctx.summary.total_issues > 0 ? 'FAIL' : (ctx.summary.total_warnings > 0 ? 'PASS_WITH_WARNINGS' : 'PASS');
+          }
+          liveBaselineSummary = {
+            checked: true,
+            live_url: targetLiveUrl,
+            cdp_source: liveSession.source,
+            theme_role: liveEnv.shopifyTheme?.role || 'N/A',
+            theme_id: liveEnv.shopifyTheme?.id || 'N/A',
+            live_console_errors: liveConsoleErrors.length,
+            pre_existing_matched: movedTotal,
+          };
+        } else {
+          liveBaselineSummary = {
+            checked: false,
+            live_url: targetLiveUrl,
+            reason: 'DIRTY_SESSION_PREVIEW_COOKIE_DETECTED on Live check',
+          };
         }
-        liveBaselineSummary = {
-          checked: true,
-          live_url: targetLiveUrl,
-          theme_role: liveEnv.shopifyTheme?.role || 'N/A',
-          theme_id: liveEnv.shopifyTheme?.id || 'N/A',
-          live_console_errors: activeConsoleErrors.length,
-          pre_existing_matched: movedTotal,
-        };
-      } else {
+      } catch (liveErr) {
         liveBaselineSummary = {
           checked: false,
           live_url: targetLiveUrl,
-          reason: 'DIRTY_SESSION_PREVIEW_COOKIE_DETECTED on Live check',
+          reason: `Live baseline check skipped: ${liveErr.message || liveErr}`,
         };
+      } finally {
+        if (liveSession) await liveSession.cleanup();
+      }
+    }
+
+    for (const ctx of Object.values(contextsOut)) {
+      if (ctx.checks && ctx.checks._all_console_errors) {
+        delete ctx.checks._all_console_errors;
       }
     }
 

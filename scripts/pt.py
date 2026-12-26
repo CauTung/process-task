@@ -4,12 +4,14 @@
 # Part of process-task skill (Antigravity Customization)
 # Commands:
 #   pt.py init <TASK_ID_OR_PATH> [--repo DIR] [--epic] [--et-only] [--json]
+#   pt.py preflight <TASK_ID_OR_PATH> [--repo DIR] [--branch BRANCH] [--base BASE]
+#   pt.py feedback <TASK_ID_OR_PATH> [--resolve ID|all] [--bucket BUCKET] [--round N] [--json]
 #   pt.py check-local <TASK_ID_OR_PATH> [--repo DIR]
 #   pt.py check-ui <TASK_ID_OR_PATH> <URL> [OPTIONS]
 #   pt.py check-perf <TASK_ID_OR_PATH> [OPTIONS]
 #   pt.py check-api <TASK_ID_OR_PATH> --url <URL> [OPTIONS]
 #   pt.py check-db <TASK_ID_OR_PATH> [OPTIONS]
-#   pt.py handover <TASK_ID_OR_PATH> [--out FILE]
+#   pt.py handover <TASK_ID_OR_PATH> [--out FILE] [--dry-run]
 #   pt.py restore <TASK_ID_OR_PATH> [--repo DIR] [--force]
 #   pt.py stats [--days N] [--json]
 #   pt.py doctor [--json]
@@ -440,6 +442,40 @@ def scan_workspace_repos_drift(workspace_root):
     return out
 
 
+def _parse_verdict_from_03_text(txt03):
+    if not txt03:
+        return ""
+    overall_v = ""
+    fallback_v = ""
+    in_code = False
+    for line in txt03.splitlines():
+        if line.strip().startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code:
+            continue
+        m = re.match(
+            r"^\s*(?:[-*>#]+\s*)?(?:\*{1,2})?(?:Overall\s+(?:Epic\s+)?)?Verdict(?:\*{1,2})?\s*:\s*(.+)$",
+            line,
+            re.IGNORECASE,
+        )
+        if not m and "VERDICT:" in line.upper():
+            m = re.search(r"\bVERDICT:\s*([^\n]+)", line, re.IGNORECASE)
+        if m:
+            val = m.group(1).strip()
+            for _ in range(2):
+                if val.startswith("**") and val.endswith("**") and len(val) > 4:
+                    val = val[2:-2].strip()
+                if val.startswith("`") and val.endswith("`") and len(val) > 2:
+                    val = val[1:-1].strip()
+            val = re.sub(r"^VERDICT:\s*", "", val, flags=re.IGNORECASE).strip()
+            if val:
+                if re.search(r"\boverall\s+(?:epic\s+)?verdict\b", line, re.IGNORECASE) and not overall_v:
+                    overall_v = val
+                fallback_v = val
+    return overall_v or fallback_v
+
+
 def _extract_task_index_row(task_path):
     """Extract compact Walk-Test metadata for tasks/_index.md purely from disk."""
     tid = os.path.basename(task_path)
@@ -458,10 +494,7 @@ def _extract_task_index_row(task_path):
         if cand_st and not cand_st.startswith(("[", "<")):
             status = cand_st
 
-    verdict = ""
-    m_v = re.search(r"VERDICT:\s*([^\n`]+)", txt03, re.IGNORECASE)
-    if m_v:
-        verdict = m_v.group(1).strip().rstrip("`").strip()
+    verdict = _parse_verdict_from_03_text(txt03)
 
     branch = "-"
     for txt in (txt03, txt02):
@@ -734,8 +767,8 @@ def resolve_base_ref(task_dir, repo_dir):
     if sym.returncode == 0 and sym.stdout.strip():
         candidates.append(sym.stdout.strip())
     candidates.extend([
-        "origin/production", "origin/development", "origin/staging",
-        "origin/main", "origin/master", "origin/dev",
+        "origin/staging", "origin/development", "origin/main",
+        "origin/master", "origin/dev", "origin/production",
         "main", "master",
     ])
     for cand in candidates:
@@ -1084,6 +1117,10 @@ def cmd_check_ui(args):
         bundle_cmd += ["--visible-in-viewport", args.visible_in_viewport]
     if args.dual_context:
         bundle_cmd.append("--dual-context")
+    if getattr(args, "tmp_profile", False):
+        bundle_cmd.append("--tmp-profile")
+    if getattr(args, "persistent_profile", False):
+        bundle_cmd.append("--persistent-profile")
 
     br = run_cmd(bundle_cmd, cwd=repo_dir)
     if br.stdout.strip():
@@ -1193,36 +1230,106 @@ def extract_handover_block(task_dir, is_mr=False):
     return "Section 5", sec5
 
 
+def sync_01_status_from_03(task_dir):
+    """Synchronize 01_requirement.md Status line with concrete 03 Verdict before handover health audit."""
+    p01 = os.path.join(task_dir, "01_requirement.md")
+    p03 = os.path.join(task_dir, "03_verification_and_handover.md")
+    if not (os.path.isfile(p01) and os.path.isfile(p03)):
+        return None
+    txt03 = _read_text(p03, errors="ignore")
+    verdict = _parse_verdict_from_03_text(txt03)
+    if not verdict or re.search(r"\|\s*(?:VERDICT:)?\s*(?:READY|IN PROGRESS|PRE-CHECK|BLOCKED)|\b[XY]/[XY]\s+PASS\b|<TASK_ID>", verdict, re.IGNORECASE):
+        return None
+    v_up = verdict.upper()
+    if "NOT STARTED" in v_up:
+        return None
+
+    target_status = None
+    if (
+        "READY / PASS" in v_up
+        or "READY — WITH APPROVED EXCEPTIONS" in v_up
+        or "READY - WITH APPROVED EXCEPTIONS" in v_up
+        or (bool(re.match(r"^PASS\b", v_up)) and "PRE-CHECK" not in v_up and "PENDING" not in v_up and "NOT " not in v_up)
+    ):
+        target_status = "COMPLETED"
+    elif "PENDING HUMAN CHECK" in v_up:
+        target_status = "READY — PENDING HUMAN CHECK"
+    elif "PRE-CHECK PASS" in v_up:
+        target_status = "PRE-CHECK PASS (AWAITING DEPLOY)"
+    elif "BLOCKED" in v_up:
+        target_status = "BLOCKED"
+    if not target_status:
+        return None
+
+    txt01 = _read_text(p01, errors="ignore")
+    st_re = re.compile(
+        r"^(\s*[-*]?\s*(?:\*{1,2})?(?:Status|Trạng thái)(?:\*{1,2})?\s*:\s*)([^\n]+)$",
+        re.IGNORECASE | re.MULTILINE,
+    )
+    m = st_re.search(txt01)
+    if not m:
+        return None
+    cur_raw = m.group(2).strip()
+    cur_clean = cur_raw.strip("`*").strip()
+    cur_up = cur_clean.upper()
+    is_placeholder = cur_clean.startswith("[") and "|" in cur_clean
+
+    already_synced = (
+        not is_placeholder
+        and (
+            (target_status == "COMPLETED" and "COMPLETED" in cur_up)
+            or (target_status == "READY — PENDING HUMAN CHECK" and "PENDING HUMAN CHECK" in cur_up)
+            or (target_status == "PRE-CHECK PASS (AWAITING DEPLOY)" and "PRE-CHECK PASS" in cur_up)
+            or (target_status == "BLOCKED" and "BLOCKED" in cur_up)
+        )
+    )
+    if already_synced:
+        return None
+
+    updated_txt = txt01[:m.start(2)] + target_status + txt01[m.end(2):]
+    with open(p01, "w", encoding="utf-8") as f:
+        f.write(updated_txt)
+    return (cur_clean, target_status)
+
+
 def cmd_handover(args):
     task_dir = resolve_task_dir(args.task, repo_hint=args.repo)
     if not os.path.isdir(task_dir):
         print(f"Error: Task directory not found: {task_dir}", file=sys.stderr)
         return 1
 
+    dry_run = bool(getattr(args, "dry_run", False))
     repo_dir = infer_repo_dir(task_dir, args.repo)
-    migrated = migrate_legacy_probes_dir(task_dir)
-    if migrated:
-        print(f"[Hygiene] Migrated {migrated} legacy file(s) from evidence/probes/ to evidence/.probes/")
-    pruned = prune_workspace_attempts(task_dir, repo_dir)
-    if pruned:
-        print(f"[Hygiene] Archived & removed {pruned} legacy checkpoint file(s) from workspace evidence/attempts/")
+    if not dry_run:
+        migrated = migrate_legacy_probes_dir(task_dir)
+        if migrated:
+            print(f"[Hygiene] Migrated {migrated} legacy file(s) from evidence/probes/ to evidence/.probes/")
+        pruned = prune_workspace_attempts(task_dir, repo_dir)
+        if pruned:
+            print(f"[Hygiene] Archived & removed {pruned} legacy checkpoint file(s) from workspace evidence/attempts/")
+        synced = sync_01_status_from_03(task_dir)
+        if synced:
+            print(f"[Auto-Sync] Updated 01_requirement.md Status: `{synced[0]}` -> `{synced[1]}`")
 
     health = run_cmd([sys.executable, script_path("governance", "audit_task_health.py"), task_dir])
     print(health.stdout.strip())
     if health.stderr.strip():
         print(health.stderr.strip(), file=sys.stderr)
-    rebuild_tasks_index(os.path.dirname(task_dir))
+    if not dry_run:
+        rebuild_tasks_index(os.path.dirname(task_dir))
 
     qa_only_cfg = get_qa_only_handover_config()
     qa_only_profile = is_qa_only_handover_task(task_dir, repo_dir)
     option_kind, text = extract_handover_block(task_dir, is_mr=qa_only_profile)
     default_filename = qa_only_cfg["filename"] if qa_only_profile else "handover.md"
     out_path = args.out or os.path.join(task_dir, "evidence", "changelog", default_filename)
-    if text:
+    if text and not dry_run:
         os.makedirs(os.path.dirname(out_path), exist_ok=True)
         with open(out_path, "w", encoding="utf-8") as f:
             f.write(text + "\n")
         print(f"\n[Exported {option_kind}] -> {out_path}")
+    elif text and dry_run:
+        print(f"\n[Dry-Run] Would export {option_kind} -> {out_path}")
 
     if qa_only_profile and not text:
         if os.path.exists(out_path):
@@ -1231,16 +1338,19 @@ def cmd_handover(args):
             print("\n" + lint.stdout.strip())
             if lint.stderr.strip():
                 print(lint.stderr.strip(), file=sys.stderr)
-            mirror_task_to_archive(task_dir, repo_dir)
+            if not dry_run:
+                mirror_task_to_archive(task_dir, repo_dir)
             return 0 if (health.returncode == 0 and lint.returncode == 0) else 1
         print(f"[Notice] QA-only client profile detected: Option A handover.md omitted; create {out_path} only.")
-        mirror_task_to_archive(task_dir, repo_dir)
+        if not dry_run:
+            mirror_task_to_archive(task_dir, repo_dir)
         return 0 if health.returncode == 0 else 1
 
-    lint_target = out_path if (option_kind == "Option B" and os.path.exists(out_path)) else task_dir
+    lint_target = out_path if (option_kind == "Option B" and os.path.exists(out_path) and not dry_run) else task_dir
     if option_kind == "Option A":
         print("[Notice] Extracted Option A (PR Handoff). Skipping Option B QA handover lint.")
-        mirror_task_to_archive(task_dir, repo_dir)
+        if not dry_run:
+            mirror_task_to_archive(task_dir, repo_dir)
         return 0 if health.returncode == 0 else 1
 
     lint = run_cmd([sys.executable, script_path("governance", "lint_handover.py"), lint_target])
@@ -1248,8 +1358,80 @@ def cmd_handover(args):
     if lint.stderr.strip():
         print(lint.stderr.strip(), file=sys.stderr)
 
-    mirror_task_to_archive(task_dir, repo_dir)
+    if not dry_run:
+        mirror_task_to_archive(task_dir, repo_dir)
     return 0 if (health.returncode == 0 and lint.returncode == 0) else 1
+
+
+def cmd_preflight(args):
+    """Run git_preflight.sh across resolved repository(ies), auto-reading Expected & Base Branch from 02."""
+    task_dir = resolve_task_dir(args.task, repo_hint=args.repo)
+    repo_dirs = resolve_repo_dirs(task_dir, args.repo)
+    task_id = os.path.basename(os.path.abspath(task_dir)) if os.path.isdir(task_dir) else os.path.basename(args.task.rstrip("/\\"))
+
+    expected_branch = getattr(args, "branch", None)
+    base_branch = getattr(args, "base", None)
+    p02 = os.path.join(task_dir, "02_analysis_and_estimation.md")
+    if os.path.isfile(p02):
+        txt02 = _read_text(p02, errors="ignore")
+        if not expected_branch:
+            m_eb = re.search(r"^\s*-\s*\*\*(?:Expected|Feature|Target)\s+Branch\*\*\s*:\s*`?([^`\n(]+)`?", txt02, re.IGNORECASE | re.MULTILINE)
+            if m_eb:
+                cand = m_eb.group(1).strip()
+                if cand and not cand.startswith("<") and cand.lower() not in ("n/a", "none", "tbd"):
+                    expected_branch = cand
+    if not expected_branch:
+        expected_branch = task_id
+
+    rc = 0
+    for idx, rdir in enumerate(repo_dirs):
+        resolved_base = base_branch
+        if not resolved_base:
+            ref = resolve_base_ref(task_dir, rdir) if os.path.isdir(task_dir) else ""
+            resolved_base = ref.replace("origin/", "", 1) if ref else "main"
+        cmd = [resolve_bash(), script_path("git", "git_preflight.sh"), "--repo", rdir, expected_branch, resolved_base]
+        res = run_cmd(cmd, cwd=rdir)
+        if len(repo_dirs) > 1:
+            print(f"[Repo {idx + 1}/{len(repo_dirs)}: {rdir}]")
+        if res.stdout.strip():
+            print(res.stdout.strip())
+        if res.stderr.strip():
+            print(res.stderr.strip(), file=sys.stderr)
+        if res.returncode != 0 and rc == 0:
+            rc = res.returncode
+    return rc
+
+
+def cmd_feedback(args):
+    """Triage, classify, and resolve feedback_ledger.json items via triage_feedback.py."""
+    task_dir = resolve_task_dir(args.task, repo_hint=args.repo)
+    if not os.path.isdir(task_dir) and not (os.path.isfile(args.task) and args.task.endswith(".json")):
+        print(f"Error: Task directory not found: {task_dir}", file=sys.stderr)
+        return 1
+    target = args.task if (os.path.isfile(args.task) and args.task.endswith(".json")) else task_dir
+    cmd = [sys.executable, script_path("governance", "triage_feedback.py"), target]
+    if getattr(args, "out", None):
+        cmd.append(args.out)
+    if getattr(args, "resolve", None):
+        cmd += ["--resolve", args.resolve]
+    if getattr(args, "bucket", None):
+        cmd += ["--bucket", args.bucket]
+    if getattr(args, "round_num", None):
+        cmd += ["--round", str(args.round_num)]
+    if getattr(args, "criteria", None):
+        cmd += ["--criteria", args.criteria]
+    if getattr(args, "evidence", None):
+        cmd += ["--evidence", args.evidence]
+    if getattr(args, "json", False):
+        cmd.append("--json")
+    res = run_cmd(cmd)
+    if res.stdout.strip():
+        print(res.stdout.strip())
+    if res.stderr.strip():
+        print(res.stderr.strip(), file=sys.stderr)
+    if getattr(args, "resolve", None) and os.path.isdir(task_dir):
+        mirror_task_to_archive(task_dir, infer_repo_dir(task_dir, args.repo))
+    return res.returncode
 
 
 def cmd_restore(args):
@@ -1493,6 +1675,48 @@ def cmd_check_db(args):
     return res.returncode
 
 
+def _parse_et_hours_from_02(txt02):
+    """Parse Dev ET hours across canonical, backticked, qualified, and breakdown formats."""
+    if not txt02:
+        return None
+    patterns = [
+        # e.g. **Dev ET**: `1.5h` | **Dev ET (Remaining)**: 3.25h | **Dev ET**: **Option A: 2.0h**
+        r"(?:Independent Engineering Estimate \(ET\)|Dev ET(?:\s*\([^)\n]{1,25}\))?)\*{0,2}\s*:\s*(?:\*{0,2}(?:Option\s+[A-Z]\s*:\s*|Dev\s*:\s*))?`?\*{0,2}([0-9]+(?:\.[0-9]+)?)\s*h",
+        # e.g. **Total Estimated Time (ET)**: **11.0h** (Dev: 8.0h | QA: 3.0h)
+        r"Total Estimated Time \(ET\)[^\n]*?\(\s*Dev\s*:\s*`?\*{0,2}([0-9]+(?:\.[0-9]+)?)\s*h",
+        # e.g. **Total Estimated Time (ET)**: 5.0h | **Investigation Effort Delivered**: 3.0h Dev
+        r"(?:Total Estimated Time \(ET\)|Investigation Effort(?: Delivered)?)\*{0,2}\s*:\s*`?\*{0,2}([0-9]+(?:\.[0-9]+)?)\s*h",
+        # e.g. Estimate for Standalone Fix: **2.0h Dev | 0.5h QA**
+        r"Estimate[^\n:]{0,30}:\s*\*{0,2}`?([0-9]+(?:\.[0-9]+)?)\s*h\s*Dev\b",
+    ]
+    for pat in patterns:
+        m = re.search(pat, txt02, re.IGNORECASE)
+        if m:
+            try:
+                val = float(m.group(1))
+                if val > 0:
+                    return val
+            except ValueError:
+                pass
+
+    # Fallback: sum the 3 canonical breakdown headings if present
+    parts = []
+    for h_pat in (
+        r"Technical Investigation[^\n:]{0,45}:\s*`?\*{0,2}([0-9]+(?:\.[0-9]+)?)\s*h",
+        r"Implementation(?:\s*\([^)\n]{1,65}\))?\*{0,2}\s*:\s*`?\*{0,2}([0-9]+(?:\.[0-9]+)?)\s*h",
+        r"Dev Self-Test[^\n:]{0,30}:\s*`?\*{0,2}([0-9]+(?:\.[0-9]+)?)\s*h",
+    ):
+        mh = re.search(h_pat, txt02, re.IGNORECASE)
+        if mh:
+            try:
+                parts.append(float(mh.group(1)))
+            except ValueError:
+                pass
+    if len(parts) >= 2 and sum(parts) > 0:
+        return round(sum(parts), 2)
+    return None
+
+
 def cmd_stats(args):
     """Zero-token ROI telemetry: measures docs size, transcript KB/hr ET, subagents, and QA feedback across recent tasks."""
     import time as _time
@@ -1501,7 +1725,7 @@ def cmd_stats(args):
         args.brain_dir or os.environ.get("PT_BRAIN_DIR") or _LOCAL_CFG.get("brain_dir") or "~/.gemini/antigravity/brain"
     )
 
-    # Index recent brain transcripts by primary owned Task ID (exclude multi-task meta/audit chats)
+    # Index recent brain transcripts by primary owned Task ID (supports same-project batch sprint sessions)
     tx_by_task = {}
     if os.path.isdir(brain_dir):
         for tf in glob.glob(os.path.join(brain_dir, "*", ".system_generated", "logs", "transcript.jsonl")):
@@ -1510,32 +1734,41 @@ def cmd_stats(args):
                 if st.st_mtime < cutoff:
                     continue
                 raw = _read_text(tf, errors="ignore")
-                # Match actual task workspace paths (tasks/<TID>/) so casual mentions don't cross-contaminate
                 path_hits = re.findall(r"tasks/([A-Za-z0-9][A-Za-z0-9_\-]{2,32})/", raw)
                 counts = {}
                 for tid in path_hits:
-                    if tid in ("CONSTRAINTS.md", "_index.md", "subtasks"):
+                    if tid in ("CONSTRAINTS.md", "_index.md", "subtasks", "evidence"):
                         continue
                     counts[tid] = counts.get(tid, 0) + 1
-                # A real task session strongly concentrates on 1-2 task paths (>35% share);
-                # meta/audit chats spread mentions across many tasks evenly -> skip them.
                 if not counts:
                     continue
                 total_hits = sum(counts.values())
                 top_cnt = max(counts.values())
-                if len(counts) >= 6 and (top_cnt / max(1, total_hits)) < 0.35:
+
+                # Distinguish cross-project meta/audit chats from same-project multi-ticket sprint sessions (e.g. BCN-154..158)
+                prefix_hits = {}
+                for tid, c in counts.items():
+                    pfx = tid.split("-")[0].upper() if "-" in tid else tid[:5].upper()
+                    prefix_hits[pfx] = prefix_hits.get(pfx, 0) + c
+                top_prefix_share = (max(prefix_hits.values()) / max(1, total_hits)) if prefix_hits else 0.0
+                is_same_project_batch = top_prefix_share >= 0.75 and total_hits >= 15
+
+                if len(counts) >= 6 and (top_cnt / max(1, total_hits)) < 0.35 and not is_same_project_batch:
                     continue
+
                 kb = round(st.st_size / 1024.0, 1)
                 subs = len(re.findall(r'"invoke_subagent"', raw))
-                owners = [tid for tid, c in counts.items() if c >= max(3, top_cnt * 0.4)]
+                min_owner_hits = max(5, top_cnt * 0.25) if is_same_project_batch else max(3, top_cnt * 0.4)
+                owners = [tid for tid, c in counts.items() if c >= min_owner_hits]
                 if not owners:
                     continue
-                share = len(owners)
+                owner_hits_sum = max(1, sum(counts[tid] for tid in owners))
                 for tid in owners:
+                    weight = counts[tid] / owner_hits_sum
                     cur = tx_by_task.setdefault(tid, {"kb": 0.0, "sessions": 0, "subagents": 0})
-                    cur["kb"] = round(cur["kb"] + (kb / share), 1)
+                    cur["kb"] = round(cur["kb"] + (kb * weight), 1)
                     cur["sessions"] += 1
-                    cur["subagents"] += subs
+                    cur["subagents"] += subs if len(owners) == 1 else round(subs * weight)
             except Exception:
                 pass
 
@@ -1570,26 +1803,38 @@ def cmd_stats(args):
 
             profile = "?"
             et_hr = None
+            has_real_delta = False
             p02 = os.path.join(tdir, "02_analysis_and_estimation.md")
             if os.path.isfile(p02):
                 txt02 = _read_text(p02, errors="ignore")
-                mp = re.search(r"Execution Profile\*\*\s*:\s*`?([A-Za-z][A-Za-z0-9/\-]*)", txt02)
+                mp = re.search(r"Execution Profile\*{0,2}[ \t]*:[ \t]*`?\*{0,2}([A-Za-z][A-Za-z0-9/\-]*)", txt02)
                 if mp:
                     profile = mp.group(1).strip().upper()
-                me = re.search(r"(?:Independent Engineering Estimate \(ET\)|Dev ET)\*\*\s*:\s*(?:Dev:\s*)?([0-9]+(?:\.[0-9]+)?)\s*h", txt02, re.IGNORECASE)
-                if me:
-                    et_hr = float(me.group(1))
+                elif os.path.isdir(os.path.join(tdir, "subtasks")):
+                    profile = "EPIC"
+                elif os.path.isfile(os.path.join(tdir, "evidence", "changelog", "et.md")):
+                    profile = "ET-ONLY"
+                et_hr = _parse_et_hours_from_02(txt02)
+                m_delta = re.search(r"^##+\s*7\.\s*Delta Plan(.*)$", txt02, re.MULTILINE)
+                if m_delta and "Optional - QA Re-opens" not in m_delta.group(1) and "<Bucket>" not in txt02[m_delta.start():]:
+                    has_real_delta = True
 
-            reopen_defects = 0
+            ledger_defects = 0
             fl = os.path.join(tdir, "evidence", "sync", "feedback_ledger.json")
             if os.path.isfile(fl):
                 try:
                     fd = json.loads(_read_text(fl, errors="ignore"))
                     items = fd.get("items", fd) if isinstance(fd, dict) else fd
                     if isinstance(items, list):
-                        reopen_defects = sum(1 for it in items if isinstance(it, dict) and "defect" in str(it.get("bucket", "")).lower())
+                        for it in items:
+                            if not isinstance(it, dict):
+                                continue
+                            b_val = str(it.get("triage_bucket") or it.get("classification") or it.get("bucket") or "").lower()
+                            if any(k in b_val for k in ("defect", "bug", "code fix")):
+                                ledger_defects += 1
                 except Exception:
                     pass
+            reopen_defects = max(ledger_defects, 1 if has_real_delta else 0)
 
             tx = tx_by_task.get(entry) or {"kb": 0.0, "sessions": 0, "subagents": 0}
             kb_per_hr = round(tx["kb"] / et_hr, 1) if (et_hr and et_hr > 0 and tx["kb"] > 0) else None
@@ -1742,6 +1987,23 @@ def main():
     p_init.add_argument("--et-only", action="store_true", help="Scaffold 01+02 only (skip 03)")
     p_init.add_argument("--json", action="store_true", help="Output JSON summary")
 
+    p_pf = sub.add_parser("preflight", help="Validate git branch & working tree cleanliness across resolved target repo(s)")
+    p_pf.add_argument("task", help="Task ID or directory path")
+    p_pf.add_argument("--repo", help="Target repository directory")
+    p_pf.add_argument("--branch", help="Explicit expected feature branch (default: read from 02 or <TASK_ID>)")
+    p_pf.add_argument("--base", help="Explicit base branch (default: read from 02 or auto-detected)")
+
+    p_fb = sub.add_parser("feedback", help="Triage, classify, and resolve feedback_ledger.json items")
+    p_fb.add_argument("task", help="Task ID, directory path, or feedback_ledger.json path")
+    p_fb.add_argument("--repo", help="Target repository directory")
+    p_fb.add_argument("--resolve", help="Comma-separated item IDs to mark addressed, or 'all' for all pending items")
+    p_fb.add_argument("--bucket", help="Canonical bucket: 'Defect in Scope' | 'Scope Change' | 'Precondition Mismatch' | 'Question' | 'Duplicate'")
+    p_fb.add_argument("--round", dest="round_num", help="Feedback round number/label (e.g. 2)")
+    p_fb.add_argument("--criteria", help="Comma-separated linked criteria IDs (e.g. AC 1,QA 2)")
+    p_fb.add_argument("--evidence", help="Comma-separated linked evidence paths")
+    p_fb.add_argument("--out", help="Optional file path to save generated Delta Plan markdown")
+    p_fb.add_argument("--json", action="store_true", help="Output JSON summary")
+
     p_local = sub.add_parser("check-local", help="Run Tier 1 + senior diff audit + Docker health + blast radius + diff fingerprint")
     p_local.add_argument("task", help="Task ID or directory path")
     p_local.add_argument("--repo", help="Target repository directory")
@@ -1790,6 +2052,8 @@ def main():
     p_ui.add_argument("--single-line", help="Selector for single-line check")
     p_ui.add_argument("--visible-in-viewport", help="Selector for immediate viewport bounds assertion")
     p_ui.add_argument("--dual-context", action="store_true", help="Backward-compatible flag (Dual-Fresh 375px + 1440px is now default)")
+    p_ui.add_argument("--tmp-profile", action="store_true", help="Force isolated throwaway BROWSER_TMP_PROFILE=1 session (default on --mode live)")
+    p_ui.add_argument("--persistent-profile", action="store_true", help="Keep persistent .browser/profile on --mode live (for authenticated B2B checks; strips preview cookies only)")
 
     p_perf = sub.add_parser("check-perf", help="Profile Web Vitals/leak, CLI/container latency (p50/p95/p99), bundle/image size, & Docker resources")
     p_perf.add_argument("task", help="Task ID or directory path")
@@ -1868,10 +2132,11 @@ def main():
     p_db.add_argument("--max-query-ms", type=float, default=200.0, help="Max query execution threshold in ms")
     p_db.add_argument("--db-health", action="store_true", help="Inspect live DB pool & lock waits (read-only)")
 
-    p_ho = sub.add_parser("handover", help="Audit task health, extract Option A/B to evidence/changelog/, and lint")
+    p_ho = sub.add_parser("handover", help="Auto-sync 01 Status, audit task health, extract Option A/B to evidence/changelog/, and lint")
     p_ho.add_argument("task", help="Task ID or directory path")
     p_ho.add_argument("--repo", help="Target repository directory")
     p_ho.add_argument("--out", help="Optional custom output path inside evidence/changelog/")
+    p_ho.add_argument("--dry-run", action="store_true", help="Read-only health + handover lint check without writing files or mutating 01 Status")
 
     p_rs = sub.add_parser("restore", help="Restore task files and evidence from ~/.gemini/task-archive/")
     p_rs.add_argument("task", help="Task ID or directory path")
@@ -1890,6 +2155,8 @@ def main():
     args = parser.parse_args()
     handlers = {
         "init": cmd_init,
+        "preflight": cmd_preflight,
+        "feedback": cmd_feedback,
         "check-local": cmd_check_local,
         "check-ui": cmd_check_ui,
         "check-perf": cmd_check_perf,

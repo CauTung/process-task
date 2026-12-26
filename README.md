@@ -11,7 +11,7 @@
 
 - **3 Lăng Kính Yêu Cầu (`01_requirement.md`)**: Tách biệt rành mạch góc nhìn **BA** (giá trị thương mại, logic biên, state machine), **Adversarial QA** (viewport 360px–430px, đa store, rage-click, intermediate states, sibling DOM), và **End-User** (loading/error feedback, touch target ≥ 44px, tỷ lệ ảnh, zero layout shift).
 - **2 Cổng Thẩm Định & 6 Hồ Sơ Rủi Ro**: `INVESTIGATE / ET-ONLY`, `FAST`, `BUILD`, `DEEP`, `CRITICAL` (bắt buộc Subagent độc lập ở Gate 1 & Gate 2), và `EPIC` (tự rã thành sub-tasks ≤ 24h trong `subtasks/<slug>/`).
-- **Trình Điều Phối Thống Nhất (`scripts/pt.py`)**: Gom các lệnh kiểm thử thành 8 lệnh (`init`, `check-local`, `check-ui`, `check-perf`, `check-api`, `check-db`, `handover`, `restore`), hỗ trợ **Docker-first & stack-agnostic** (Web, API, DB, Worker/App), tự nhận diện subrepo trên dự án multi-repo, mirror 1 chiều sang `~/.gemini/task-archive/`, bám session `.browser/bin/chrome.sh`, chạy **Dual-Fresh** (375px + 1440px) và **Auto Live Baseline Diff**.
+- **Trình Điều Phối Thống Nhất (`scripts/pt.py`)**: Gom các lệnh điều phối & kiểm thử thành 12 subcommands (`init`, `preflight`, `feedback`, `check-local`, `check-ui`, `check-perf`, `check-api`, `check-db`, `handover`, `restore`, `stats`, `doctor`), hỗ trợ **Docker-first & stack-agnostic** (Web, API, DB, Worker/App), tự nhận diện subrepo trên dự án multi-repo, mirror 1 chiều sang `~/.gemini/task-archive/`, bám session `.browser/bin/chrome.sh` (tự động cô lập `BROWSER_TMP_PROFILE=1` trên `--mode live` & **Auto Live Baseline Diff** để bảo toàn cookie đăng nhập trên `.browser/profile`), chạy **Dual-Fresh** (375px + 1440px).
 - **Khép Kín Với `task-sync`**: `task-sync` đồng bộ ticket (`00_*_ticket.md`), tạo cây `evidence/` và cập nhật `feedback_ledger.json`; `process-task` điều phối xử lý delta nhiều vòng (`Feedback Delta Mode`) và kiểm định chất lượng comment trước khi đẩy lên tracker.
 
 > [!NOTE]
@@ -62,7 +62,7 @@ Mọi bản nháp comment, báo giá ET hoặc giải trình bắt buộc lưu t
 
 ## 3. Bảo Chứng Chất Lượng Thực Chiến (Field Reality & Anti-Fake-Pass)
 
-1. **Preconditions First & Zero-Ghost-Theme**: Luôn kiểm tra (1) remote build/theme đã nhận code (`probe_remote_receipt.py`), (2) dữ liệu/quyền/inventory thỏa mãn, rồi mới kết luận lỗi code. Khi test Live, `sanitize_browser_session.js` xóa sạch preview cookie (`preview_theme_id`) và assert `Shopify.theme.role === "main"`.
+1. **Preconditions First & Zero-Ghost-Theme**: Luôn kiểm tra (1) remote build/theme đã nhận code (`probe_remote_receipt.py`), (2) dữ liệu/quyền/inventory thỏa mãn, rồi mới kết luận lỗi code. Khi test Live (hoặc chạy Auto Live Baseline Diff), `check_ui_bundle.js` và `sanitize_browser_session.js` tự động mở phiên tạm `BROWSER_TMP_PROFILE=1` trên port riêng (không xóa cookie trên `.browser/profile` bền vững) và assert `Shopify.theme.role === "main"`.
 2. **Nối Thẳng Vào `.browser/` (`repo-browser-session`)**: Toàn bộ `scripts/visual/*` dùng chung [`_cdp_helper.js`](scripts/visual/_cdp_helper.js) để gắn vào Chrome profile riêng của repo qua CDP — không bị kẹt ở storefront password hay màn hình login B2B, không cướp focus desktop.
 3. **Vượt Qua Boolean Assertion**: Chụp ảnh đa viewport (`360–430px`, `768px`, `1440px`) kèm kiểm tra tỷ lệ ảnh, touch target ≥ 44px, horizontal overflow (`audit_ui_page.js`) và hình học không gian (`assert_runtime_geometry.js`: `--order`, `--nowrap --count N`, `--single-line`, `--dual-context`).
 4. **5 Archetypes Triển Khai**: Hỗ trợ từ Direct Preview Push (Shopify/Stencil), PR-Gated CI/CD (Next.js/React — dừng ở `PRE-CHECK PASS` + Option A), Serverless (SST/Lambda), Magento Cloud, đến CLI/Automation.
@@ -107,10 +107,12 @@ rg --version && python3 --version && node --version
 ### 4.1. Bộ Lệnh Điều Phối 1 Bước (`scripts/pt.py`)
 
 ```bash
-# 1. Khởi tạo task (resolve ClickUp/Client ID + scaffold + toolchain + feedback pending)
+# 1. Khởi tạo task, kiểm tra nhánh git & triage feedback
 python3 scripts/pt.py init TASK-1024
 python3 scripts/pt.py init TASK-1024 --et-only     # Chỉ tạo 01 + 02 cho task báo ET / điều tra
 python3 scripts/pt.py init EPIC-100 --epic         # Khởi tạo Epic
+python3 scripts/pt.py preflight TASK-1024          # Kiểm tra nhánh & working tree trên subrepo mục tiêu
+python3 scripts/pt.py feedback TASK-1024 --resolve all --bucket "Defect in Scope" --round 2
 
 # 2. Kiểm tra cục bộ trước khi đẩy code (Tier 1 + Diff Quality + Docker Health + Blast Radius + Diff Hash)
 python3 scripts/pt.py check-local TASK-1024 --repo /path/to/repo
@@ -126,10 +128,12 @@ python3 scripts/pt.py check-perf TASK-1024 --url "http://localhost:3000" --runs 
 python3 scripts/pt.py check-api TASK-1024 "http://localhost:8080/api/items" --expect-field "items.length>0" --probe-auth-guard --runs 20 --concurrency 5
 python3 scripts/pt.py check-db TASK-1024 --repo /path/to/repo --explain "SELECT id FROM orders LIMIT 5" --db-health
 
-# 5. Kiểm toán hồ sơ & xuất comment bàn giao chuẩn QA (vào evidence/changelog/handover.md)
+# 5. Tự đồng bộ 01 Status, kiểm toán hồ sơ & xuất comment bàn giao chuẩn QA (--dry-run để chỉ kiểm tra)
 python3 scripts/pt.py handover TASK-1024
+python3 scripts/pt.py handover TASK-1024 --dry-run
 
-# 6. Tự kiểm tra môi trường, config/local.json & đồng bộ version
+# 6. Đo telemetry ROI & tự kiểm tra môi trường, config/local.json, đồng bộ version
+python3 scripts/pt.py stats --days 14
 python3 scripts/pt.py doctor
 ```
 

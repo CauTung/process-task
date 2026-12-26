@@ -1446,6 +1446,182 @@ class TestProcessTaskSkill(unittest.TestCase):
                 receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
                 self.assertGreaterEqual(receipt["critical_count"], 1)
 
+    def test_field_history_upgrades_tmp_profile_verdicts_feedback_and_preflight(self):
+        pt = str(SKILL_ROOT / "scripts" / "pt.py")
+        audit = str(SKILL_ROOT / "scripts" / "governance" / "audit_task_health.py")
+        helper = str(SKILL_ROOT / "scripts" / "visual" / "_cdp_helper.js")
+        blast = str(SKILL_ROOT / "scripts" / "security" / "audit_blast_radius.py")
+        t1_script = str(SKILL_ROOT / "scripts" / "runners" / "verify_tier1.sh")
+        env = {**os.environ, "PT_DISABLE_ARCHIVE": "1"}
+
+        # 1. P0.1 & P1.1: _cdp_helper protects persistent .browser/profile from clearBrowserCookies and extracts console stack URLs
+        js_probe = (
+            f"const h = require({json.dumps(helper)}); "
+            "const methods = []; "
+            "const fakeSend = async (m, p) => { methods.push(m); if (m === 'Network.getAllCookies') return { cookies: [{ name: 'preview_theme_id', domain: 'shop.test', path: '/' }, { name: 'b2b_auth', domain: 'shop.test', path: '/' }] }; return { result: {} }; }; "
+            "(async () => { "
+            "  await h.purgePreviewSession(fakeSend, 'https://shop.test', { isPersistent: true }); "
+            "  if (methods.includes('Network.clearBrowserCookies')) { console.error('persistent profile wiped!', methods); process.exit(1); } "
+            "  if (!methods.includes('Network.deleteCookies')) { console.error('preview cookie not deleted!', methods); process.exit(1); } "
+            "  const u = h.extractStackUrl({ callFrames: [{ url: '' }, { url: 'https://cdn.laybuy.com/widget.js' }] }); "
+            "  if (u !== 'https://cdn.laybuy.com/widget.js' || h.classifyErrorSource(u, 'https://jamiekay.com/products/x') !== 'third-party') { process.exit(1); } "
+            "})();"
+        )
+        r_js = run_tool(["node", "-e", js_probe])
+        self.assertEqual(r_js.returncode, 0, r_js.stderr)
+
+        with tempfile.TemporaryDirectory(prefix="pt_test_upgrades_") as tmp:
+            ws = Path(tmp) / "workspace"
+            subrepo = ws / "storefront-shopify"
+            subrepo.mkdir(parents=True)
+            subprocess.run(["git", "init", "-q", "-b", "staging"], cwd=subrepo, check=True)
+            subprocess.run(["git", "config", "user.email", "qa.test@example.com"], cwd=subrepo, check=True)
+            subprocess.run(["git", "config", "user.name", "QA Tester"], cwd=subrepo, check=True)
+            (subrepo / "package.json").write_text(
+                json.dumps({"name": "storefront", "scripts": {"build:production": "node -e \"process.exit(0)\""}}),
+                encoding="utf-8",
+            )
+            (subrepo / "node_modules").mkdir()
+            (subrepo / "sections").mkdir()
+            (subrepo / "sections" / "hero.liquid").write_text("<div>{{ section.settings.title }}</div>\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=subrepo, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "staging base"], cwd=subrepo, check=True)
+
+            # 2. P0.2 + P1.1 + P1.2: Verdict parser (`**Verdict**: \`...\``), .mjs flow hygiene, PENDING HUMAN CHECK GATE_VERIFIED,
+            #    bidirectional 01<->03 check, handover --dry-run, and auto-sync 01 Status on pt.py handover
+            tdir = ws / "tasks" / "UPG-101"
+            (tdir / "evidence" / ".probes").mkdir(parents=True)
+            (tdir / "evidence" / "screenshots").mkdir(parents=True)
+            (tdir / "evidence" / "sync").mkdir(parents=True)
+            (tdir / "evidence" / ".probes" / "ux_flow_cart.mjs").write_text("export default async () => [];\n", encoding="utf-8")
+            (tdir / "evidence" / ".probes" / "blast_radius_receipt.json").write_text('{"verdict":"PASS"}', encoding="utf-8")
+            (tdir / "evidence" / ".probes" / "ui_audit_r1_ui.json").write_text('{"summary":{"verdict":"PASS"}}', encoding="utf-8")
+            (tdir / "evidence" / ".probes" / "remote_receipt.json").write_text('{"verdict":"PASS"}', encoding="utf-8")
+            (tdir / "evidence" / "screenshots" / "r1_ui_1440.png").write_bytes(b"png")
+
+            (tdir / "01_requirement.md").write_text(
+                "# [UPG-101] Upgrade Test\n- **Target Project/Folder**: `storefront-shopify`\n- **Status**: READY — PENDING HUMAN CHECK\n",
+                encoding="utf-8",
+            )
+            (tdir / "02_analysis_and_estimation.md").write_text(
+                "# Analysis\n- **Execution Profile**: `BUILD`\n- **Expected Branch**: `UPG-101`\n- **Base Branch**: `staging`\n"
+                "- **Dev ET (Remaining)**: `2.5h`\n\n## 2. Expected File Changes\n- `sections/hero.liquid`\n\n"
+                "## 7. Delta Plan — Feedback Round 2\n- Addressed `comment_9001` (`Defect in Scope`).\n",
+                encoding="utf-8",
+            )
+            (tdir / "03_verification_and_handover.md").write_text(
+                "# Verification\n"
+                "- **Verdict**: `READY — PENDING HUMAN CHECK`\n"
+                "- [x] **Tier 1**: PASS\n"
+                "- [x] **AC 1**: PASS — verified ([shot](evidence/screenshots/r1_ui_1440.png))\n\n"
+                "## 5. QA & Stakeholder Handover Comment\n"
+                "### Option B: Final QA & Client Handover\n"
+                "Hi @QA_Team,\n\nThis task is ready for QA on Staging (`https://store.example.com/collections/new`).\n\n"
+                "**Test Scenarios & Steps:**\n- **Scenario 1**:\n  - Link: https://store.example.com/collections/new\n  - Step 1: Open page.\n  - Expected: Hero renders cleanly.\n",
+                encoding="utf-8",
+            )
+
+            # PENDING HUMAN CHECK with 0 gaps -> GATE_VERIFIED and exit 0 in both --json and text mode
+            r_h1 = run_tool([sys.executable, audit, str(tdir), "--json"])
+            self.assertEqual(r_h1.returncode, 0, r_h1.stdout + r_h1.stderr)
+            self.assertEqual(json.loads(r_h1.stdout)["readiness"], "GATE_VERIFIED")
+
+            # Upgrade 03 to READY / PASS (with internal backticks) while leaving 01 stale at IN PROGRESS
+            (tdir / "01_requirement.md").write_text(
+                "# [UPG-101] Upgrade Test\n- **Target Project/Folder**: `storefront-shopify`\n- **Status**: IN PROGRESS\n",
+                encoding="utf-8",
+            )
+            (tdir / "03_verification_and_handover.md").write_text(
+                (tdir / "03_verification_and_handover.md").read_text(encoding="utf-8").replace(
+                    "- **Verdict**: `READY — PENDING HUMAN CHECK`",
+                    "- **Verdict**: `READY / PASS (Verified `UPG-101` on UAT)`",
+                ),
+                encoding="utf-8",
+            )
+            # Raw audit_task_health catches 01=IN PROGRESS vs 03=READY / PASS mismatch
+            r_mismatch = run_tool([sys.executable, audit, str(tdir), "--json"])
+            self.assertNotEqual(r_mismatch.returncode, 0)
+            self.assertIn("Status Mismatch", "\n".join(json.loads(r_mismatch.stdout)["gaps"]))
+
+            # pt.py handover --dry-run stays read-only (does NOT mutate 01 or export handover.md)
+            r_dry = subprocess.run([sys.executable, pt, "handover", str(tdir), "--dry-run"], env=env, text=True, capture_output=True)
+            self.assertNotEqual(r_dry.returncode, 0)
+            self.assertIn("IN PROGRESS", (tdir / "01_requirement.md").read_text(encoding="utf-8"))
+            self.assertFalse((tdir / "evidence" / "changelog" / "handover.md").exists())
+
+            # pt.py handover (normal) auto-syncs 01 Status -> COMPLETED, passes health + lint, and exports handover.md
+            r_ho = subprocess.run([sys.executable, pt, "handover", str(tdir)], env=env, text=True, capture_output=True)
+            self.assertEqual(r_ho.returncode, 0, r_ho.stdout + r_ho.stderr)
+            self.assertIn("- **Status**: COMPLETED", (tdir / "01_requirement.md").read_text(encoding="utf-8"))
+            self.assertTrue((tdir / "evidence" / "changelog" / "handover.md").is_file())
+
+            # 3. P0.3: task-sync feedback_ledger.json triage + --resolve via pt.py feedback
+            fl_path = tdir / "evidence" / "sync" / "feedback_ledger.json"
+            fl_path.write_text(
+                json.dumps({
+                    "task_key": "UPG-101",
+                    "items": [
+                        {"id": "comment_9001", "type": "comment", "author": "QA", "body_preview": "Button misaligned on 375px", "status": "pending", "triage_bucket": None, "addressed_in_round": None},
+                        {"id": "att_9002", "type": "attachment_added", "filename": "bug.png", "status": "pending", "triage_bucket": None, "addressed_in_round": None},
+                        {"id": "desc_9003", "type": "description_change", "status": "pending", "triage_bucket": None, "addressed_in_round": None},
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            r_fb_view = subprocess.run([sys.executable, pt, "feedback", str(tdir), "--json"], env=env, text=True, capture_output=True)
+            self.assertEqual(r_fb_view.returncode, 0, r_fb_view.stderr)
+            fb_info = json.loads(r_fb_view.stdout)
+            self.assertEqual(fb_info["pending_comments"], 1)
+            self.assertEqual(fb_info["pending_attachments"], 1)
+            self.assertEqual(fb_info["pending_description_changes"], 1)
+
+            r_fb_res = subprocess.run(
+                [sys.executable, pt, "feedback", str(tdir), "--resolve", "all", "--bucket", "defect", "--round", "2", "--criteria", "AC 1", "--json"],
+                env=env, text=True, capture_output=True,
+            )
+            self.assertEqual(r_fb_res.returncode, 0, r_fb_res.stderr)
+            updated_fl = json.loads(fl_path.read_text(encoding="utf-8"))
+            self.assertTrue(all(it["status"] == "addressed" and it["triage_bucket"] == "Defect in Scope" and it["addressed_in_round"] == "2" for it in updated_fl["items"]))
+
+            # 4. P1.2 & P1.3: pt.py preflight resolves multi-repo subproject; verify_tier1 runs build:production; blast_radius ignores node_modules
+            r_pf = subprocess.run([sys.executable, pt, "preflight", str(tdir)], cwd=ws, env=env, text=True, capture_output=True)
+            self.assertEqual(r_pf.returncode, 0, r_pf.stdout + r_pf.stderr)
+            self.assertIn("Expected branch: UPG-101", r_pf.stdout)
+
+            (subrepo / "node_modules" / " stray.txt").write_text("ignored\n", encoding="utf-8")
+            r_br = run_tool([sys.executable, blast, str(tdir), str(subrepo)])
+            self.assertEqual(r_br.returncode, 0, r_br.stdout + r_br.stderr)
+
+            r_t1 = run_tool([resolve_bash(), t1_script, str(subrepo)])
+            self.assertEqual(r_t1.returncode, 0, r_t1.stdout + r_t1.stderr)
+            self.assertIn("build:production", r_t1.stdout)
+
+            # 5. P2.1: pt.py stats handles same-project batch sprint (>=6 tasks), qualified/backticked ET, and reopen count
+            fake_brain = Path(tmp) / "brain"
+            log_dir = fake_brain / "conv-batch-1" / ".system_generated" / "logs"
+            log_dir.mkdir(parents=True)
+            tx_chunks = [f"tasks/UPG-10{i}/02_analysis_and_estimation.md " * (12 if i == 1 else 6) for i in range(1, 8)]
+            (log_dir / "transcript.jsonl").write_text("\n".join(tx_chunks) + "\n" + ("x" * 20480), encoding="utf-8")
+            for extra_i in range(2, 7):
+                edir = ws / "tasks" / f"UPG-10{extra_i}"
+                edir.mkdir(parents=True)
+                (edir / "01_requirement.md").write_text("- **Status**: IN PROGRESS\n", encoding="utf-8")
+                (edir / "02_analysis_and_estimation.md").write_text(
+                    "- **Execution Profile**: BUILD\n- Technical Investigation & Solution Analysis: 0.5h\n- Implementation: 1.0h\n- Dev Self-Test: 0.5h\n",
+                    encoding="utf-8",
+                )
+            r_stats = subprocess.run(
+                [sys.executable, pt, "stats", "--repo", str(ws), "--brain-dir", str(fake_brain), "--days", "7", "--json"],
+                env=env, text=True, capture_output=True,
+            )
+            self.assertEqual(r_stats.returncode, 0, r_stats.stderr)
+            st_json = json.loads(r_stats.stdout)
+            st_map = {t["task"]: t for t in st_json["tasks"]}
+            self.assertEqual(st_map["UPG-101"]["et_hr"], 2.5)
+            self.assertGreater(st_map["UPG-101"]["transcript_kb"], 0.0, "Batch sprint session must not drop TxKB to 0")
+            self.assertGreaterEqual(st_map["UPG-101"]["reopen_defects"], 1)
+            self.assertEqual(st_map["UPG-102"]["et_hr"], 2.0, "3-heading breakdown fallback must sum to 2.0h")
+
 
 if __name__ == "__main__":
     unittest.main()

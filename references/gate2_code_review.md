@@ -1,6 +1,6 @@
 # Gate 2: Code Review (Post-Implementation)
 
-Part of the Two-Gate protocol referenced by [`SKILL.md`](../SKILL.md). Index: [`two_gate_review.md`](two_gate_review.md).
+Part of the Two-Gate protocol referenced by [`SKILL.md`](../SKILL.md) (do not load index `two_gate_review.md` separately).
 
 ## 3. Gate 2: Code Review (Post-Implementation)
 

@@ -30,8 +30,8 @@
     {
       "name": "pt",
       "entrypoint": "scripts/pt.py",
-      "description": "Unified CLI orchestrator wrapping init, check-local, check-ui, check-perf, check-api, check-db, handover, restore, stats, and doctor workflows.",
-      "args": ["<init|check-local|check-ui|check-perf|check-api|check-db|handover|restore|stats|doctor>", "[TASK_ID_OR_PATH]", "[OPTIONS]"]
+      "description": "Unified CLI orchestrator wrapping init, preflight, feedback, check-local, check-ui, check-perf, check-api, check-db, handover, restore, stats, and doctor workflows.",
+      "args": ["<init|preflight|feedback|check-local|check-ui|check-perf|check-api|check-db|handover|restore|stats|doctor>", "[TASK_ID_OR_PATH]", "[OPTIONS]"]
     },
     {
       "name": "audit_performance",
@@ -85,7 +85,7 @@
       "name": "git_preflight",
       "entrypoint": "scripts/git/git_preflight.sh",
       "description": "Validates git worktree cleanliness, branch synchronization, and unstaged modifications.",
-      "args": ["[REPO_DIR]"]
+      "args": ["[--repo REPO_DIR]", "<EXPECTED_BRANCH>", "[BASE_BRANCH]"]
     },
     {
       "name": "diff_fingerprint",
@@ -120,8 +120,8 @@
     {
       "name": "triage_feedback",
       "entrypoint": "scripts/governance/triage_feedback.py",
-      "description": "Classifies multi-item stakeholder feedback and outputs structured delta plan markdown.",
-      "args": ["<FEEDBACK_LEDGER_JSON>", "[OUTPUT_DELTA_MD]"]
+      "description": "Classifies, triages, and resolves multi-item stakeholder feedback and outputs structured delta plan markdown.",
+      "args": ["<TASK_DIR_OR_FEEDBACK_LEDGER_JSON>", "[OUTPUT_DELTA_MD]", "[--resolve ID|all]", "[--bucket BUCKET]", "[--round N]"]
     },
     {
       "name": "audit_blast_radius",

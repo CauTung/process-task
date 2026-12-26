@@ -81,18 +81,37 @@ TEST_CMD="test"
 
 ALL_PASS=true
 
+# Resolve base ref once upfront so both template syntax lint and diff quality audit share the same base
+if [ -e ".git" ] && [ -z "$BASE_REF" ]; then
+    SYM_REF=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)
+    if [ -n "$SYM_REF" ]; then
+        BASE_REF="$SYM_REF"
+    else
+        for cand in origin/staging origin/development origin/main origin/master origin/dev origin/production main master; do
+            if git rev-parse --verify --quiet "$cand^{commit}" >/dev/null 2>&1; then
+                BASE_REF="$cand"
+                break
+            fi
+        done
+    fi
+fi
+
 # 1. Template Syntax Audit (Shopify Liquid & BigCommerce Handlebars)
 if [ -f "$TEMPLATE_LINTER" ]; then
     T_START=$(date +%s)
     echo -n "Running Template Syntax Audit (Liquid / Stencil)... "
-    if "$PYTHON_BIN" "$TEMPLATE_LINTER" --git-diff --repo "$TARGET_DIR" >/dev/null 2>&1; then
+    TL_ARGS=(--git-diff --repo "$TARGET_DIR")
+    if [ -n "$BASE_REF" ]; then
+        TL_ARGS+=(--base-branch "${BASE_REF#origin/}")
+    fi
+    if "$PYTHON_BIN" "$TEMPLATE_LINTER" "${TL_ARGS[@]}" >/dev/null 2>&1; then
         TEMPLATE_STATUS="PASS"
         echo "PASS"
     else
         TEMPLATE_STATUS="FAILED"
         ALL_PASS=false
         echo "FAILED"
-        "$PYTHON_BIN" "$TEMPLATE_LINTER" --git-diff --repo "$TARGET_DIR" || true
+        "$PYTHON_BIN" "$TEMPLATE_LINTER" "${TL_ARGS[@]}" || true
     fi
     TEMPLATE_TIME="$(( $(date +%s) - T_START ))s"
 fi
@@ -105,7 +124,7 @@ if [ -f "package.json" ]; then
     else
     # Check scripts in package.json (inside --docker-service when specified)
     HAS_LINT=$(run_in_env "node -e \"const p = require('./package.json'); console.log(Boolean(p.scripts && (p.scripts['lint'] || p.scripts['lint:js'] || p.scripts['lint:es'])))\"" 2>/dev/null | tail -n 1 || echo "false")
-    HAS_BUILD=$(run_in_env "node -e \"const p = require('./package.json'); console.log(Boolean(p.scripts && (p.scripts['build'] || p.scripts['build:dev'] || p.scripts['compile'])))\"" 2>/dev/null | tail -n 1 || echo "false")
+    HAS_BUILD=$(run_in_env "node -e \"const p = require('./package.json'); console.log(Boolean(p.scripts && (p.scripts['build'] || p.scripts['build:production'] || p.scripts['build:prod'] || p.scripts['build:dev'] || p.scripts['compile'])))\"" 2>/dev/null | tail -n 1 || echo "false")
     HAS_TEST=$(run_in_env "node -e \"const p = require('./package.json'); console.log(Boolean(p.scripts && (p.scripts['test'] && p.scripts['test'] !== 'echo \\\"Error: no test specified\\\" && exit 1')))\"" 2>/dev/null | tail -n 1 || echo "false")
     HAS_TYPECHECK=$(run_in_env "node -e \"const p = require('./package.json'); console.log(Boolean(p.scripts && (p.scripts['type-check'] || p.scripts['typecheck'] || p.scripts['tsc'])))\"" 2>/dev/null | tail -n 1 || echo "false")
 
@@ -144,7 +163,7 @@ if [ -f "package.json" ]; then
     if [ "$HAS_BUILD" = "true" ]; then
         echo -n "Running Build... "
         T_START=$(date +%s)
-        BUILD_SCRIPT=$(run_in_env "node -e \"const s = (require('./package.json').scripts || {}); console.log(s['build'] ? 'build' : (s['build:dev'] ? 'build:dev' : 'compile'))\"" 2>/dev/null | tail -n 1 || echo "build")
+        BUILD_SCRIPT=$(run_in_env "node -e \"const s = (require('./package.json').scripts || {}); console.log(s['build'] ? 'build' : (s['build:production'] ? 'build:production' : (s['build:prod'] ? 'build:prod' : (s['build:dev'] ? 'build:dev' : 'compile'))))\"" 2>/dev/null | tail -n 1 || echo "build")
         if run_logged_in_env "Build ($PKG_MANAGER run $BUILD_SCRIPT)" "$PKG_MANAGER run $BUILD_SCRIPT"; then
             BUILD_STATUS="PASS"
             echo "PASS"
@@ -284,23 +303,8 @@ fi
 DIFF_STATUS="SKIPPED"
 if [ -f "$DIFF_QUALITY" ]; then
     DQ_ARGS=("$TARGET_DIR")
-    if [ -e ".git" ]; then
-        if [ -z "$BASE_REF" ]; then
-            SYM_REF=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)
-            if [ -n "$SYM_REF" ]; then
-                BASE_REF="$SYM_REF"
-            else
-                for cand in origin/production origin/development origin/staging origin/main origin/master origin/dev main master; do
-                    if git rev-parse --verify --quiet "$cand^{commit}" >/dev/null 2>&1; then
-                        BASE_REF="$cand"
-                        break
-                    fi
-                done
-            fi
-        fi
-        if [ -n "$BASE_REF" ] && git rev-parse --verify --quiet "$BASE_REF^{commit}" >/dev/null 2>&1; then
-            DQ_ARGS+=(--base "$BASE_REF" --include-worktree)
-        fi
+    if [ -e ".git" ] && [ -n "$BASE_REF" ] && git rev-parse --verify --quiet "$BASE_REF^{commit}" >/dev/null 2>&1; then
+        DQ_ARGS+=(--base "$BASE_REF" --include-worktree)
     fi
     if "$PYTHON_BIN" "$DIFF_QUALITY" "${DQ_ARGS[@]}"; then
         DIFF_STATUS="PASS"

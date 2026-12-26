@@ -7,7 +7,7 @@
 // ==============================================================================
 
 const fs = require('fs');
-const { openCdpSession, dismissObstructions, navigateAndWait } = require('./_cdp_helper');
+const { openCdpSession, dismissObstructions, navigateAndWait, clearPreviewCookiesOnly } = require('./_cdp_helper');
 
 const args = process.argv.slice(2);
 if (args.length === 0 || args[0].startsWith('--')) {
@@ -23,11 +23,13 @@ let dismissOverlays = true;
 let screenshotPath = null;
 let width = 375;
 let height = 667;
+let persistentProfile = false;
 
 for (let i = 1; i < args.length; i++) {
   if (args[i] === '--mode' && args[i + 1]) mode = args[++i].toLowerCase();
   else if (args[i] === '--theme-id' && args[i + 1]) expectedThemeId = args[++i];
   else if (args[i] === '--clear-storage') clearStorage = true;
+  else if (args[i] === '--persistent-profile') persistentProfile = true;
   else if (args[i] === '--no-dismiss') dismissOverlays = false;
   else if (args[i] === '--screenshot' && args[i + 1]) screenshotPath = args[++i];
   else if (args[i] === '--width' && args[i + 1]) width = parseInt(args[++i], 10);
@@ -35,7 +37,8 @@ for (let i = 1; i < args.length; i++) {
 }
 
 async function main() {
-  const session = await openCdpSession({ argv: args, width, height });
+  const useTmpProfile = mode === 'live' && !persistentProfile && !args.includes('--cdp');
+  const session = await openCdpSession({ argv: args, width, height, tmpProfile: useTmpProfile });
   const { send, onEvent, setViewport } = session;
 
   try {
@@ -44,13 +47,18 @@ async function main() {
     await send('Runtime.enable');
     await setViewport(width, height, width <= 430 ? 2 : 1, width <= 768);
 
-    if (clearStorage) {
-      console.log("[Sanitizer] Clearing browser cookies, origin storage & session tokens...");
+    if (mode === 'live' && session.isPersistent) {
+      await clearPreviewCookiesOnly(send);
+    } else if (clearStorage && !session.isPersistent) {
+      console.log("[Sanitizer] Clearing throwaway session cookies, origin storage & tokens...");
       await send('Network.clearBrowserCookies');
       await send('Storage.clearDataForOrigin', {
         origin: new URL(targetUrl).origin,
         storageTypes: 'all'
       });
+    } else if (clearStorage && session.isPersistent) {
+      console.log("[Sanitizer] Persistent .browser/profile protected (Global Rule #3): stripping preview cookies only...");
+      await clearPreviewCookiesOnly(send);
     }
 
     console.log(`[Navigation] Loading ${targetUrl} (Mode: ${mode.toUpperCase()})...`);

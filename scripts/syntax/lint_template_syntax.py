@@ -30,12 +30,17 @@ def detect_base_branch(repo_dir):
             ["git", "-C", repo_dir, "branch", "-r"],
             capture_output=True, text=True, check=False
         )
-        for candidate in ["production", "development", "staging", "main", "master", "dev"]:
+        for candidate in ["staging", "development", "main", "master", "dev", "production"]:
             if f"origin/{candidate}" in b_res.stdout:
                 return candidate
     except Exception:
         pass
     return "main"
+
+
+def _is_ignored_template_path(rel_path):
+    clean = rel_path.strip("/")
+    return any(clean == p or clean.startswith(p + "/") for p in ("tasks", ".browser", ".gemini", ".agents", "node_modules"))
 
 
 def get_modified_template_files(repo_dir, task_dir=None, base_branch=None):
@@ -59,7 +64,7 @@ def get_modified_template_files(repo_dir, task_dir=None, base_branch=None):
                 path = line[3:].strip()
                 if " -> " in path:
                     path = path.split(" -> ")[1].strip()
-                if path.endswith(template_exts):
+                if path.endswith(template_exts) and not _is_ignored_template_path(path):
                     full = os.path.join(repo_dir, path)
                     if os.path.exists(full):
                         files.add(full)
@@ -80,7 +85,7 @@ def get_modified_template_files(repo_dir, task_dir=None, base_branch=None):
             if diff_res.returncode == 0 and diff_res.stdout.strip():
                 for line in diff_res.stdout.splitlines():
                     path = line.strip()
-                    if path.endswith(template_exts):
+                    if path.endswith(template_exts) and not _is_ignored_template_path(path):
                         full = os.path.join(repo_dir, path)
                         if os.path.exists(full):
                             files.add(full)

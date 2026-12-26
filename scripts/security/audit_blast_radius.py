@@ -138,7 +138,7 @@ def detect_base_branch(repo_dir):
             ["git", "-C", repo_dir, "branch", "-r"],
             capture_output=True, text=True, check=False
         )
-        for candidate in ["production", "development", "staging", "main", "master", "dev"]:
+        for candidate in ["staging", "development", "main", "master", "dev", "production"]:
             if f"origin/{candidate}" in b_res.stdout:
                 return candidate
     except Exception:
@@ -153,6 +153,8 @@ IGNORED_HARNESS_PATHS = (
     ".codegraph",
     ".agents/",
     ".codex/",
+    "node_modules",
+    "node_modules/",
     "AGENT.md",
     "AGENTS.md",
     "CLAUDE.md",

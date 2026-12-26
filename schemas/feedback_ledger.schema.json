@@ -1,13 +1,17 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "FeedbackLedger",
-  "description": "Schema for structured stakeholder feedback triage in Protocol E",
+  "description": "Unified schema for task-sync feedback_ledger.json and Protocol E stakeholder feedback triage",
   "type": "object",
-  "required": ["task_id", "round", "items"],
+  "required": ["items"],
   "properties": {
     "task_id": {
       "type": "string",
       "description": "Identifier of the task, e.g. PROJ-1234"
+    },
+    "task_key": {
+      "type": "string",
+      "description": "Tracker task key written by task-sync, e.g. PROJ-1234"
     },
     "round": {
       "type": "integer",
@@ -16,41 +20,45 @@
     },
     "source": {
       "type": "string",
-      "enum": ["client", "qa", "tech_lead", "internal_audit", "user_testing"],
+      "enum": ["client", "qa", "tech_lead", "internal_audit", "user_testing", "clickup", "jira", "teamwork"],
       "default": "client"
     },
     "timestamp": {
-      "type": "string",
-      "format": "date-time"
+      "type": "string"
+    },
+    "updated_at": {
+      "type": "string"
     },
     "items": {
       "type": "array",
-      "minItems": 1,
+      "minItems": 0,
       "items": {
         "type": "object",
-        "required": [
-          "id",
-          "title",
-          "reported_issue",
-          "classification",
-          "severity",
-          "root_cause",
-          "regression_risk",
-          "verification_plan"
-        ],
+        "required": ["id"],
         "properties": {
           "id": {
             "type": "string",
-            "pattern": "^FB-[0-9]{2,}$",
-            "description": "Feedback item identifier, e.g. FB-01, FB-02"
+            "minLength": 1,
+            "description": "Feedback item identifier, e.g. comment_493168, attachment_12, or FB-01"
           },
-          "title": {
+          "type": {
             "type": "string",
-            "minLength": 3
+            "enum": ["comment", "attachment_added", "description_change", "attachment"]
           },
-          "reported_issue": {
+          "status": {
             "type": "string",
-            "minLength": 5
+            "enum": ["pending", "addressed", "duplicate", "clarified", "deleted_on_remote"]
+          },
+          "triage_bucket": {
+            "type": ["string", "null"],
+            "enum": [
+              "Defect in Scope",
+              "Scope Change",
+              "Precondition Mismatch",
+              "Question",
+              "Duplicate",
+              null
+            ]
           },
           "classification": {
             "type": "string",
@@ -62,13 +70,50 @@
               "Duplicate"
             ]
           },
+          "addressed_in_round": {
+            "type": ["string", "integer", "null"]
+          },
+          "provider": {
+            "type": "string"
+          },
+          "provider_comment_id": {
+            "type": ["string", "integer"]
+          },
+          "author": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "body_preview": {
+            "type": "string"
+          },
+          "created": {
+            "type": "string"
+          },
+          "updated": {
+            "type": "string"
+          },
+          "linked_criteria": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "linked_evidence": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "title": {
+            "type": "string"
+          },
+          "reported_issue": {
+            "type": "string"
+          },
           "severity": {
             "type": "string",
             "enum": ["Cosmetic", "Minor", "Major", "Blocker"]
           },
           "root_cause": {
-            "type": "string",
-            "minLength": 5
+            "type": "string"
           },
           "affected_components": {
             "type": "array",
@@ -79,8 +124,7 @@
             "enum": ["None", "Low", "Medium", "High"]
           },
           "verification_plan": {
-            "type": "string",
-            "minLength": 5
+            "type": "string"
           }
         }
       }
