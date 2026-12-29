@@ -7,10 +7,67 @@
 
 const http = require('http');
 const net = require('net');
+const os = require('os');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const { pathToFileURL } = require('url');
 const { spawn, execFileSync } = require('child_process');
+
+const _rbsCoreCache = new Map();
+
+function resolveRepoBrowserCorePath(cwd = process.cwd(), home = os.homedir()) {
+  const candidates = [
+    process.env.REPO_BROWSER_SKILL_DIR,
+    path.join(cwd, '.gemini', 'skills', 'repo-browser-session'),
+    path.join(cwd, '.claude', 'skills', 'repo-browser-session'),
+    path.join(cwd, '.codex', 'skills', 'repo-browser-session'),
+    path.join(cwd, '.agents', 'skills', 'repo-browser-session'),
+    path.resolve(__dirname, '..', '..', '..', 'repo-browser-session'),
+    path.join(home, '.gemini', 'config', 'skills', 'repo-browser-session'),
+    path.join(home, '.gemini', 'antigravity', 'skills', 'repo-browser-session'),
+    path.join(home, '.claude', 'skills', 'repo-browser-session'),
+    path.join(home, '.codex', 'skills', 'repo-browser-session'),
+    path.join(home, '.agents', 'skills', 'repo-browser-session'),
+  ];
+  for (const dir of candidates) {
+    if (!dir) continue;
+    const corePath = path.join(dir, 'scripts', 'core.mjs');
+    if (fs.existsSync(corePath)) {
+      return { skillDir: dir, corePath };
+    }
+  }
+  return null;
+}
+
+/**
+ * Dynamically load repo-browser-session's zero-Playwright pure-CDP core (scripts/core.mjs).
+ * Returns { core, skillDir, corePath } or null if unavailable (graceful degradation).
+ */
+async function loadRepoBrowserCore(cwd = process.cwd(), { noCache = false } = {}) {
+  const found = resolveRepoBrowserCorePath(cwd);
+  if (!found) return null;
+  if (!noCache && _rbsCoreCache.has(found.corePath)) {
+    return _rbsCoreCache.get(found.corePath);
+  }
+  try {
+    const core = await import(pathToFileURL(found.corePath).href);
+    const loaded = { core, skillDir: found.skillDir, corePath: found.corePath };
+    _rbsCoreCache.set(found.corePath, loaded);
+    return loaded;
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * Pick the primary usable page target, skipping devtools://, chrome-extension://, and chrome:// tabs.
+ */
+function selectPrimaryTarget(targets) {
+  const pages = Array.isArray(targets) ? targets.filter((t) => t && t.type === 'page') : [];
+  const usable = pages.find((t) => !/^(?:devtools|chrome-extension|chrome):\/\//i.test(t.url || ''));
+  return usable || pages[0] || null;
+}
 
 function connectRawWebSocket(wsUrl) {
   return new Promise((resolve, reject) => {
@@ -268,7 +325,8 @@ function resolveRepoBrowserCdp(repoDir, autoStart = true) {
   if (!found) return null;
 
   const { chromeSh } = found;
-  const env = Object.assign({}, process.env, { BROWSER_HEADLESS: process.env.BROWSER_HEADLESS || '1' });
+  // Preserve repo config.env BROWSER_HEADLESS (default visible focus-safe) unless explicitly overridden.
+  const env = Object.assign({}, process.env);
 
   let statusCode = 0;
   try {
@@ -346,7 +404,11 @@ function pickEphemeralPort() {
 
 async function openCdpSession(options = {}) {
   const argv = options.argv || process.argv.slice(2);
-  const explicitCdp = normalizeCdpBaseUrl(options.cdp || getArgFrom(argv, '--cdp') || process.env.BROWSER_CDP_URL);
+  const envCdp =
+    process.env.CDP_URL ||
+    process.env.BROWSER_CDP_URL ||
+    (process.env.BROWSER_CDP_PORT ? `http://127.0.0.1:${process.env.BROWSER_CDP_PORT}` : '');
+  const explicitCdp = normalizeCdpBaseUrl(options.cdp || getArgFrom(argv, '--cdp') || envCdp);
   const repoDir = options.repoDir || getArgFrom(argv, '--repo') || process.cwd();
   const noAutoStart = options.noAutoStart || argv.includes('--no-auto-start');
   const tmpProfile = Boolean(options.tmpProfile || argv.includes('--tmp-profile'));
@@ -376,6 +438,7 @@ async function openCdpSession(options = {}) {
   }
 
   if (!cdpBaseUrl) {
+    console.error('[repo-browser-session] .browser/bin/chrome.sh not found; falling back to ephemeral headless Chrome (scaffold via repo-browser-session/scripts/scaffold-browser-session.sh for isolated persistent profile).');
     const port = await pickEphemeralPort();
     const chromeBin = resolveChromeBin();
     ephemeralChrome = spawn(chromeBin, [
@@ -403,7 +466,7 @@ async function openCdpSession(options = {}) {
   }
 
   const targets = await httpGetJson(`${cdpBaseUrl}/json/list`);
-  const page = targets.find((t) => t.type === 'page');
+  const page = selectPrimaryTarget(targets);
   if (!page || !page.webSocketDebuggerUrl) {
     if (ephemeralChrome) ephemeralChrome.kill('SIGKILL');
     if (stopTmpSession) stopTmpSession();
@@ -446,8 +509,12 @@ async function openCdpSession(options = {}) {
       height: h,
       deviceScaleFactor: dpr,
       mobile: Boolean(mobile),
+      dontSetVisibleSize: true,
     });
   }
+
+  // Focus-safe: keep visible Chrome responsive without bringing OS window to front.
+  await send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
 
   async function cleanup() {
     try { ws.close(); } catch (_) {}
@@ -609,9 +676,13 @@ async function purgePreviewSession(send, origin, opts = {}) {
   await clearPreviewCookiesOnly(send);
 }
 
-async function runActions(send, actions) {
+async function runActions(send, actions, opts = {}) {
   const results = [];
   let scrollBaselineY = null;
+  const rbsCore = opts && opts.core ? opts.core : null;
+  const refHelpers =
+    (opts && opts.refHelpers) ||
+    (rbsCore ? rbsCore.createRefHelpers({ cdp: { send }, cdpUrl: opts.cdpUrl || '', cwd: opts.cwd || process.cwd() }) : null);
 
   for (const rawSpec of actions || []) {
     const colonIdx = rawSpec.indexOf(':');
@@ -672,9 +743,14 @@ async function runActions(send, actions) {
 
     if (op === 'type') {
       const eqIdx = arg.indexOf('=');
-      if (eqIdx === -1) throw new Error(`Invalid type action '${rawSpec}'. Expected type:<selector>=<value>`);
+      if (eqIdx === -1) throw new Error(`Invalid type action '${rawSpec}'. Expected type:<selector|@eN>=<value>`);
       const sel = arg.slice(0, eqIdx).trim();
       const val = arg.slice(eqIdx + 1);
+      if (sel.startsWith('@') && refHelpers) {
+        await refHelpers.fillRef(sel, val);
+        results.push({ op, selector: sel, ok: true });
+        continue;
+      }
       const res = await send('Runtime.evaluate', {
         expression: `(() => {
           const el = document.querySelector(${JSON.stringify(sel)});
@@ -695,6 +771,25 @@ async function runActions(send, actions) {
     }
 
     if (op === 'scroll' || op === 'click' || op === 'hover') {
+      if (arg.startsWith('@') && refHelpers && (op === 'click' || op === 'hover')) {
+        if (op === 'click') {
+          await refHelpers.clickRef(arg);
+          await new Promise((r) => setTimeout(r, 350));
+        } else {
+          const handle = await refHelpers.resolveRef(arg);
+          try {
+            const act = await rbsCore.checkObjectIdActionability({ send }, handle.objectId, { requireInViewport: false });
+            const pt = act.clickPoint || (act.rect ? { x: Math.round(act.rect.x + act.rect.w / 2), y: Math.round(act.rect.y + act.rect.h / 2) } : null);
+            if (!pt) throw new Error(`Ref ${arg} has no visible bounds for hover`);
+            await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pt.x, y: pt.y });
+            await new Promise((r) => setTimeout(r, 300));
+          } finally {
+            await handle.release();
+          }
+        }
+        results.push({ op, selector: arg, ok: true });
+        continue;
+      }
       const rectRes = await send('Runtime.evaluate', {
         expression: `(() => {
           const el = document.querySelector(${JSON.stringify(arg)});
@@ -720,6 +815,13 @@ async function runActions(send, actions) {
         await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.x, y: box.y });
         await new Promise((r) => setTimeout(r, 300));
       } else if (op === 'click') {
+        if (rbsCore && typeof rbsCore.checkSelectorActionability === 'function') {
+          const act = await rbsCore.checkSelectorActionability({ send }, arg, { requireInViewport: true });
+          if (act && (act.disabled || act.occludedBy)) {
+            const detail = act.occludedBy ? `occluded by ${act.occludedBy}` : `reasons=[${(act.reasons || []).join(', ')}]`;
+            throw new Error(`Click target "${arg}" is not actionable (${detail})`);
+          }
+        }
         if (box.w > 0 && box.h > 0 && box.x >= 0 && box.y >= 0) {
           await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.x, y: box.y });
           await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: box.x, y: box.y, button: 'left', clickCount: 1 });
@@ -749,6 +851,9 @@ module.exports = {
   connectRawWebSocket,
   openCdpWebSocket,
   findDotBrowserScript,
+  selectPrimaryTarget,
+  resolveRepoBrowserCorePath,
+  loadRepoBrowserCore,
   getArgFrom,
   dismissObstructions,
   OBSTRUCTION_DISMISS_EXPRESSION,

@@ -11,7 +11,7 @@ Part of the Two-Gate protocol referenced by [`SKILL.md`](../SKILL.md) (do not lo
 
 ### Part B — Execution Loop (Post-Approval Verify-Fix Loop)
 - **`FAST` Tasks Exemption**: Single before/after check (1 line, no ledger row unless Attempt 1 fails; breaker and checkpoint rules apply from first failure).
-1. **AC-Aligned Probe (Red before Green)**: Use browser inspection (`repo-browser-session` / `chrome-devtools-mcp` / `/browser`) for UI/visual bugs, or fastest deterministic script/unit test for logic/API. Ensure probe was seen failing (or feature absence confirmed) before Attempt 1.
+1. **AC-Aligned Probe (Red before Green)**: Prioritize `repo-browser-session` first for UI/visual bugs (`.browser/bin/chrome.sh` + `pt.py check-ui [--snapshot --annotate]` or `run-cdp-check.mjs --snapshot --diff-snapshot --assert-actionable`; fall back to `chrome-devtools-mcp` / `/browser` only if unavailable), or fastest deterministic script/unit test for logic/API. Ensure probe was seen failing (or feature absence confirmed) before Attempt 1.
 2. **Re-Evaluation Checkpoints (Max attempts without forward progress)**:
    - **Build / TypeScript / Import**: `1`
    - **Logic / API / State**: `2`

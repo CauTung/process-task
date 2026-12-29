@@ -22,6 +22,7 @@ const {
   runActions,
   buildLiveUrl,
   clearPreviewCookiesOnly,
+  loadRepoBrowserCore,
 } = require('./_cdp_helper');
 
 const CLS_OBSERVER_SCRIPT = `
@@ -88,6 +89,8 @@ function parseArgs(argv) {
     dualContext: false,
     tmpProfile: false,
     persistentProfile: false,
+    snapshot: false,
+    annotate: false,
     breakpoints: [],
     oracleUrl: null,
     oracleSelectors: null,
@@ -152,6 +155,8 @@ function parseArgs(argv) {
     else if (a === '--dual-context') opts.dualContext = true;
     else if (a === '--tmp-profile') opts.tmpProfile = true;
     else if (a === '--persistent-profile') opts.persistentProfile = true;
+    else if (a === '--snapshot') opts.snapshot = true;
+    else if (a === '--annotate') opts.annotate = true;
   }
 
   return opts;
@@ -796,6 +801,8 @@ async function main() {
   const useTmpForPrimary = Boolean(
     opts.tmpProfile || (mode === 'live' && !isLocal && !opts.persistentProfile && !opts.cdp)
   );
+  const rbsLoaded = await loadRepoBrowserCore(opts.repo);
+  const rbsCore = rbsLoaded ? rbsLoaded.core : null;
   const session = await openCdpSession({
     repoDir: opts.repo,
     cdp: opts.cdp,
@@ -804,6 +811,38 @@ async function main() {
     tmpProfile: useTmpForPrimary,
   });
   const { send, onEvent, setViewport } = session;
+  const cdpAdapter = { send };
+  const refHelpers = rbsCore
+    ? rbsCore.createRefHelpers({ cdp: cdpAdapter, cdpUrl: session.cdpBaseUrl, cwd: opts.repo })
+    : null;
+  const captureSnapshot = rbsCore
+    ? async (snapOpts = {}) => {
+        const snap = await rbsCore.captureA11ySnapshot(cdpAdapter, snapOpts);
+        refHelpers.setRefs(snap.refs);
+        if (snapOpts.save !== false) {
+          rbsCore.saveSnapshotState(refHelpers.statePath, {
+            url: snap.url,
+            capturedAt: snap.capturedAt,
+            modalScoped: snap.modalScoped,
+            text: snap.text,
+            refs: snap.refs,
+          });
+        }
+        return snap;
+      }
+    : null;
+  const diffSnapshot = rbsCore
+    ? async (diffOpts = {}) => {
+        const prev = typeof diffOpts.baselineText === 'string'
+          ? { text: diffOpts.baselineText }
+          : rbsCore.loadSnapshotState(refHelpers.statePath);
+        const snap = await captureSnapshot(diffOpts);
+        if (!prev || typeof prev.text !== 'string') {
+          return { mode: 'initial', changed: false, added: 0, removed: 0, text: '', truncated: false, snapshot: snap };
+        }
+        return { mode: typeof diffOpts.baselineText === 'string' ? 'baseline' : 'previous', ...rbsCore.diffSnapshots(prev.text, snap.text), snapshot: snap };
+      }
+    : null;
 
   let activeConsoleErrors = [];
   let activeThirdPartyWarnings = [];
@@ -917,6 +956,19 @@ async function main() {
           }
           console.error(`[FATAL ERROR] ${navErrMsg}`);
           return { fatalExit: 2 };
+        }
+
+        if (rbsCore && typeof rbsCore.captureGateSnapshot === 'function') {
+          const gateSnap = await rbsCore.captureGateSnapshot(cdpAdapter).catch(() => null);
+          const gate = gateSnap ? rbsCore.detectBlockingGateSnapshot({ ...gateSnap, allowLoginPage: false }) : null;
+          if (gate) {
+            console.error(`[NEEDS_MANUAL_ACTION] ${gate.reason}: ${gate.detail} — ${gate.nextStep}`);
+            if (opts.auditOut) {
+              fs.mkdirSync(path.dirname(opts.auditOut), { recursive: true });
+              fs.writeFileSync(opts.auditOut, JSON.stringify({ status: 'NEEDS_MANUAL_ACTION', ...gate, url: gateSnap.url }, null, 2), 'utf8');
+            }
+            return { fatalExit: 2, gate };
+          }
         }
 
         if (mode === 'live') {
@@ -1060,7 +1112,12 @@ async function main() {
 
       let actionBaselineY = null;
       if (ctxActions.length > 0) {
-        const actRes = await runActions(send, ctxActions);
+        const actRes = await runActions(send, ctxActions, {
+          core: rbsCore,
+          refHelpers,
+          cdpUrl: session.cdpBaseUrl,
+          cwd: opts.repo,
+        });
         actionBaselineY = typeof actRes.scrollBaselineY === 'number' ? actRes.scrollBaselineY : null;
         console.log(`  [${ctxKey}] Actions: ${ctxActions.join(' -> ')}`);
       }
@@ -1069,12 +1126,19 @@ async function main() {
       if (flowFn) {
         const flowOut = await flowFn({
           send,
+          cdp: cdpAdapter,
           setViewport,
           url: opts.url,
           context: ctxKind,
           dismissObstructions,
-          runActions,
+          runActions: (s, acts, o) => runActions(s, acts, { core: rbsCore, refHelpers, cdpUrl: session.cdpBaseUrl, cwd: opts.repo, ...(o || {}) }),
           session,
+          captureSnapshot,
+          diffSnapshot,
+          clickRef: refHelpers ? refHelpers.clickRef : null,
+          fillRef: refHelpers ? refHelpers.fillRef : null,
+          checkActionability: refHelpers ? refHelpers.checkActionability : null,
+          withAnnotatedOverlay: rbsCore ? (refs, fn, o) => rbsCore.withAnnotatedOverlay(cdpAdapter, refs, fn, o) : null,
         });
         if (Array.isArray(flowOut)) flowAssertions = flowOut;
         console.log(`  [${ctxKey}] Custom flow executed (${flowAssertions.length} assertion(s))`);
@@ -1092,10 +1156,24 @@ async function main() {
         await send('Runtime.evaluate', { expression: 'window.scrollTo(0, 0)' });
         await new Promise((r) => setTimeout(r, 150));
       }
+      let ctxSnapshot = null;
+      if ((opts.snapshot || opts.annotate) && captureSnapshot) {
+        ctxSnapshot = await captureSnapshot();
+      }
+      const captureShotToFile = async (outFile, refsForShot) => {
+        if (opts.annotate && rbsCore && refsForShot) {
+          await rbsCore.withAnnotatedOverlay(cdpAdapter, refsForShot, async () => {
+            const shot = await send('Page.captureScreenshot', { format: 'png' });
+            fs.writeFileSync(outFile, Buffer.from(shot.data, 'base64'));
+          });
+        } else {
+          const shot = await send('Page.captureScreenshot', { format: 'png' });
+          fs.writeFileSync(outFile, Buffer.from(shot.data, 'base64'));
+        }
+      };
       if (opts.shotsDir && primaryVp) {
         const outFile = path.join(opts.shotsDir, `${opts.round}_${opts.ac}_${primaryVp.name}.png`);
-        const shot = await send('Page.captureScreenshot', { format: 'png' });
-        fs.writeFileSync(outFile, Buffer.from(shot.data, 'base64'));
+        await captureShotToFile(outFile, ctxSnapshot ? ctxSnapshot.refs : null);
         console.log(`  [OK] ${primaryVp.name} (${primaryVp.width}x${primaryVp.height}, fresh ${ctxKind}) -> ${outFile}`);
       }
 
@@ -1111,13 +1189,13 @@ async function main() {
         await new Promise((r) => setTimeout(r, 220));
         if (opts.shotsDir) {
           const outFile = path.join(opts.shotsDir, `${opts.round}_${opts.ac}_${vp.name}.png`);
-          const shot = await send('Page.captureScreenshot', { format: 'png' });
-          fs.writeFileSync(outFile, Buffer.from(shot.data, 'base64'));
+          const sibRefs = opts.annotate && captureSnapshot ? (await captureSnapshot({ save: false })).refs : null;
+          await captureShotToFile(outFile, sibRefs);
           console.log(`  [OK] ${vp.name} (${vp.width}x${vp.height}) -> ${outFile}`);
         }
       }
 
-      return buildContextAuditReport(
+      const report = buildContextAuditReport(
         checkResults,
         activeConsoleErrors.slice(),
         activeThirdPartyWarnings.slice(),
@@ -1126,6 +1204,16 @@ async function main() {
         opts,
         thresholds
       );
+      if (opts.snapshot && ctxSnapshot) {
+        report.snapshot = {
+          text: ctxSnapshot.text,
+          refCount: ctxSnapshot.refCount,
+          modalScoped: ctxSnapshot.modalScoped,
+          truncated: ctxSnapshot.truncated,
+          stateFile: refHelpers.statePath,
+        };
+      }
+      return report;
     }
 
     if (targetUrls.length > 1) {

@@ -1622,6 +1622,133 @@ class TestProcessTaskSkill(unittest.TestCase):
             self.assertGreaterEqual(st_map["UPG-101"]["reopen_defects"], 1)
             self.assertEqual(st_map["UPG-102"]["et_hr"], 2.0, "3-heading breakdown fallback must sum to 2.0h")
 
+    def test_repo_browser_session_core_integration_and_doctor_drift(self):
+        import http.server
+        import threading
+
+        pt = str(SKILL_ROOT / "scripts" / "pt.py")
+        helper = str(SKILL_ROOT / "scripts" / "visual" / "_cdp_helper.js")
+        bundle = str(SKILL_ROOT / "scripts" / "visual" / "check_ui_bundle.js")
+
+        # 1. _cdp_helper: selectPrimaryTarget skips devtools/chrome/extension; loadRepoBrowserCore loads & degrades cleanly
+        js_check = (
+            f"const h = require({json.dumps(helper)}); "
+            "(async () => { "
+            "  const picked = h.selectPrimaryTarget([ "
+            "    { type: 'page', url: 'devtools://devtools/bundled/inspector.html' }, "
+            "    { type: 'page', url: 'chrome-extension://abc/popup.html' }, "
+            "    { type: 'page', url: 'chrome://settings/' }, "
+            "    { type: 'page', url: 'https://store.example.com/' }, "
+            "  ]); "
+            "  if (!picked || picked.url !== 'https://store.example.com/') process.exit(2); "
+            "  const orig = process.env.REPO_BROWSER_SKILL_DIR; "
+            "  process.env.REPO_BROWSER_SKILL_DIR = '/nonexistent/rbs-path-check'; "
+            "  const missing = await h.loadRepoBrowserCore('/tmp', { noCache: true }); "
+            "  if (orig === undefined) delete process.env.REPO_BROWSER_SKILL_DIR; else process.env.REPO_BROWSER_SKILL_DIR = orig; "
+            "  const loaded = await h.loadRepoBrowserCore(process.cwd(), { noCache: true }); "
+            "  if (loaded && typeof loaded.core.captureA11ySnapshot !== 'function') process.exit(3); "
+            "  console.log(JSON.stringify({ loaded: Boolean(loaded) })); "
+            "})();"
+        )
+        r_js = run_tool(["node", "-e", js_check])
+        self.assertEqual(r_js.returncode, 0, r_js.stderr)
+        # Ensure setViewport sends dontSetVisibleSize: true
+        self.assertIn("dontSetVisibleSize: true", Path(helper).read_text(encoding="utf-8"))
+        self.assertIn("setFocusEmulationEnabled", Path(helper).read_text(encoding="utf-8"))
+
+        # 2. pt.py doctor detects chrome.sh drift against repo-browser-session template
+        rbs_sibling = SKILL_ROOT.parent / "repo-browser-session"
+        if (rbs_sibling / "scripts" / "core.mjs").is_file():
+            with tempfile.TemporaryDirectory(prefix="pt_test_drift_") as tmp:
+                repo = Path(tmp)
+                (repo / ".browser" / "bin").mkdir(parents=True)
+                (repo / ".browser" / "bin" / "chrome.sh").write_text("#!/bin/sh\necho old\n", encoding="utf-8")
+                r_doc = subprocess.run([sys.executable, pt, "doctor", "--json"], cwd=repo, text=True, capture_output=True)
+                self.assertEqual(r_doc.returncode, 0, r_doc.stderr)
+                checks = {c["name"]: c for c in json.loads(r_doc.stdout)["checks"]}
+                self.assertIn("repo_browser_session", checks)
+                self.assertFalse(checks["repo_browser_session"]["ok"])
+                self.assertIn("OUTDATED", checks["repo_browser_session"]["detail"])
+
+                # 3. Cross-repo zero-Playwright E2E: check_ui_bundle.js --snapshot --annotate + click:@e1 + occlusion + /password gate
+                chrome_bin = next(
+                    (c for c in [os.environ.get("CHROME_BIN", ""), "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"] if c and os.path.exists(c)),
+                    None,
+                )
+                if chrome_bin:
+                    fixture_html = (
+                        "<!doctype html><html><head><meta charset='utf-8'><title>PT+RBS E2E</title>"
+                        "<style>body{margin:0}#wrap{position:relative;width:160px;height:44px}#covered{width:160px;height:44px}#banner{position:absolute;inset:0;background:rgba(200,0,0,.4)}</style>"
+                        "</head><body><button id='go'>Add Item</button><div id='sh'></div>"
+                        "<div id='wrap'><button id='covered'>Covered</button><div id='banner'>Banner</div></div>"
+                        "<script>document.getElementById('sh').attachShadow({mode:'open'}).innerHTML='<button>ShadowBtn</button>';"
+                        "document.getElementById('go').addEventListener('click',()=>{const b=document.createElement('button');b.textContent='Added';document.body.appendChild(b);});</script></body></html>"
+                    )
+                    pw_html = "<!doctype html><html><head><title>Store Password</title></head><body><form action='/password'><input type='password' id='password' name='password'></form><script>window.Shopify={};</script></body></html>"
+
+                    class Handler(http.server.BaseHTTPRequestHandler):
+                        def do_GET(self):
+                            body = pw_html if self.path.startswith("/password") else fixture_html
+                            self.send_response(200)
+                            self.send_header("Content-Type", "text/html; charset=utf-8")
+                            self.end_headers()
+                            self.wfile.write(body.encode("utf-8"))
+                        def log_message(self, *args):
+                            pass
+
+                    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+                    port = httpd.server_address[1]
+                    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+                    t.start()
+                    e2e_repo = Path(tmp) / "e2e_repo"
+                    e2e_repo.mkdir(parents=True)
+                    subprocess.run(["git", "init", "-q"], cwd=e2e_repo, check=True)
+                    scaffold_sh = str(rbs_sibling / "scripts" / "scaffold-browser-session.sh")
+                    subprocess.run(
+                        [resolve_bash(), scaffold_sh, str(e2e_repo), "--headless", "--url", f"http://127.0.0.1:{port}/", "--chrome", chrome_bin],
+                        check=True,
+                        capture_output=True,
+                    )
+                    chrome_sh = str(e2e_repo / ".browser" / "bin" / "chrome.sh")
+                    try:
+                        shots = e2e_repo / "shots"
+                        audit_ok = e2e_repo / "audit_ok.json"
+                        r_ok = run_tool([
+                            "node", bundle, f"http://127.0.0.1:{port}/",
+                            "--repo", str(e2e_repo), "--single-load", "--viewport", "1440",
+                            "--skip-probe", "--snapshot", "--annotate",
+                            "--shots-dir", str(shots), "--audit-out", str(audit_ok),
+                        ])
+                        self.assertEqual(r_ok.returncode, 0, r_ok.stdout + r_ok.stderr)
+                        data = json.loads(audit_ok.read_text(encoding="utf-8"))
+                        snap_text = data["contexts"]["single_1440"]["snapshot"]["text"]
+                        self.assertIn("ShadowBtn", snap_text)
+                        self.assertTrue(any(shots.glob("*.png")))
+
+                        # Occlusion check via check_ui_bundle --action click:#covered
+                        r_occ = run_tool([
+                            "node", bundle, f"http://127.0.0.1:{port}/",
+                            "--repo", str(e2e_repo), "--single-load", "--viewport", "1440",
+                            "--skip-probe", "--action", "click:#covered",
+                        ])
+                        self.assertNotEqual(r_occ.returncode, 0)
+                        self.assertIn("banner", (r_occ.stdout + r_occ.stderr).lower())
+
+                        # /password gate fail-fast NEEDS_MANUAL_ACTION (exit 2)
+                        audit_pw = e2e_repo / "audit_pw.json"
+                        r_pw = run_tool([
+                            "node", bundle, f"http://127.0.0.1:{port}/password",
+                            "--repo", str(e2e_repo), "--single-load", "--viewport", "1440",
+                            "--skip-probe", "--audit-out", str(audit_pw),
+                        ])
+                        self.assertEqual(r_pw.returncode, 2, r_pw.stdout + r_pw.stderr)
+                        self.assertIn("NEEDS_MANUAL_ACTION", r_pw.stderr)
+                        self.assertEqual(json.loads(audit_pw.read_text(encoding="utf-8"))["reason"], "SHOPIFY_STOREFRONT_PASSWORD")
+                    finally:
+                        subprocess.run([chrome_sh, "stop"], cwd=e2e_repo, capture_output=True)
+                        httpd.shutdown()
+                        httpd.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

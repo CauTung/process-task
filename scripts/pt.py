@@ -1121,6 +1121,10 @@ def cmd_check_ui(args):
         bundle_cmd.append("--tmp-profile")
     if getattr(args, "persistent_profile", False):
         bundle_cmd.append("--persistent-profile")
+    if getattr(args, "snapshot", False):
+        bundle_cmd.append("--snapshot")
+    if getattr(args, "annotate", False):
+        bundle_cmd.append("--annotate")
 
     br = run_cmd(bundle_cmd, cwd=repo_dir)
     if br.stdout.strip():
@@ -1919,6 +1923,40 @@ def cmd_doctor(args):
     has_pil = importlib.util.find_spec("PIL") is not None
     add_check("pillow", has_pil, False, "installed" if has_pil else "not installed (optional for diff_visual_snapshots.py)")
 
+    # 2b. Primary browser skill (repo-browser-session) + chrome.sh template drift check
+    rbs_candidates = [
+        os.environ.get("REPO_BROWSER_SKILL_DIR", "").strip(),
+        os.path.join(os.path.dirname(SKILL_ROOT), "repo-browser-session"),
+        os.path.expanduser("~/.gemini/config/skills/repo-browser-session"),
+        os.path.expanduser("~/.gemini/antigravity/skills/repo-browser-session"),
+        os.path.expanduser("~/.claude/skills/repo-browser-session"),
+        os.path.expanduser("~/.codex/skills/repo-browser-session"),
+        os.path.expanduser("~/.agents/skills/repo-browser-session"),
+    ]
+    rbs_dir = next((c for c in rbs_candidates if c and os.path.isfile(os.path.join(c, "scripts", "core.mjs"))), None)
+    if not rbs_dir:
+        add_check("repo_browser_session", False, False, "not installed (recommended primary browser session manager)")
+    else:
+        repo_chrome_sh = os.path.join(os.getcwd(), ".browser", "bin", "chrome.sh")
+        tmpl_chrome_sh = os.path.join(rbs_dir, "templates", "chrome.sh")
+        if os.path.isfile(repo_chrome_sh) and os.path.isfile(tmpl_chrome_sh):
+            import hashlib
+            with open(repo_chrome_sh, "rb") as fh_repo:
+                h_repo = hashlib.sha256(fh_repo.read()).hexdigest()
+            with open(tmpl_chrome_sh, "rb") as fh_tmpl:
+                h_tmpl = hashlib.sha256(fh_tmpl.read()).hexdigest()
+            if h_repo == h_tmpl:
+                add_check("repo_browser_session", True, False, f"core.mjs ok ({rbs_dir}); .browser/bin/chrome.sh up-to-date")
+            else:
+                add_check(
+                    "repo_browser_session",
+                    False,
+                    False,
+                    f"core.mjs ok ({rbs_dir}); .browser/bin/chrome.sh OUTDATED (run sync-all-chrome-sh.sh)",
+                )
+        else:
+            add_check("repo_browser_session", True, False, f"core.mjs ok ({rbs_dir})")
+
     # 3. Local config check
     cfg_candidates = []
     if os.environ.get("PT_LOCAL_CONFIG", "").strip():
@@ -2054,6 +2092,8 @@ def main():
     p_ui.add_argument("--dual-context", action="store_true", help="Backward-compatible flag (Dual-Fresh 375px + 1440px is now default)")
     p_ui.add_argument("--tmp-profile", action="store_true", help="Force isolated throwaway BROWSER_TMP_PROFILE=1 session (default on --mode live)")
     p_ui.add_argument("--persistent-profile", action="store_true", help="Keep persistent .browser/profile on --mode live (for authenticated B2B checks; strips preview cookies only)")
+    p_ui.add_argument("--snapshot", action="store_true", help="Capture compact pure-CDP a11y snapshot with @eN refs via repo-browser-session core")
+    p_ui.add_argument("--annotate", action="store_true", help="Draw @eN bounding-box labels onto captured screenshots via repo-browser-session core")
 
     p_perf = sub.add_parser("check-perf", help="Profile Web Vitals/leak, CLI/container latency (p50/p95/p99), bundle/image size, & Docker resources")
     p_perf.add_argument("task", help="Task ID or directory path")
