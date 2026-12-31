@@ -54,7 +54,7 @@
     {
       "name": "audit_diff_quality",
       "entrypoint": "scripts/security/audit_diff_quality.py",
-      "description": "Stack-agnostic added-line diff scanner for SQL/shell injection, missing HTTP timeouts, swallowed errors, and N+1 loop I/O.",
+      "description": "Stack-agnostic added-line diff scanner for SQL/shell injection, missing HTTP timeouts, swallowed errors, N+1 loop I/O, and Brownfield-aware anti-hardcoding hygiene WARNs (URLs/origins, fabricated default fallbacks, entity IDs/thresholds, CSS hex colors outside tokens, localized UI copy).",
       "args": ["[REPO_DIR]", "[--strict]", "[--output FILE]"]
     },
     {

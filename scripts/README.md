@@ -69,7 +69,7 @@ Stack-agnostic, Docker-first performance benchmarking and zero-downtime database
 ### 4. `security/` (Security, Diff Quality & Blast Radius Governance)
 Guards against repository pollution, secret leaks, unapproved core modifications, and common runtime anti-patterns.
 - [`audit_blast_radius.py`](security/audit_blast_radius.py): Pre-check Gate 2 auditor. Scans working diff for API tokens, secret keys, passwords, and private certificates based on `config/security_rules.json`. Verifies modified files against planned files in Sections 1–3 of `02_analysis_and_estimation.md` (with multi-repo prefix matching).
-- [`audit_diff_quality.py`](security/audit_diff_quality.py): Stack-agnostic `+`-line diff risk scanner catching SQL string interpolation, shell injection, N+1 I/O in loops, missing HTTP timeouts, swallowed exceptions, sync I/O in handlers, and `SELECT *` (supports `pt-ignore` suppression).
+- [`audit_diff_quality.py`](security/audit_diff_quality.py): Stack-agnostic `+`-line diff risk & anti-hardcoding scanner catching SQL string interpolation, shell injection, N+1 I/O in loops, missing HTTP timeouts, swallowed exceptions, sync I/O in handlers, `SELECT *`, and Brownfield-aware anti-hardcoding `WARN`s (hardcoded URLs/origins, fabricated default fallbacks, entity IDs/thresholds, CSS hex colors outside tokens, localized UI copy; supports `pt-ignore` suppression).
 
 ### 5. `network/` (API, GraphQL & Cache Contracts)
 Automated assertions for backend APIs, microservices, and CDN edge caching.

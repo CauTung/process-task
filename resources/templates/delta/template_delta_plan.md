@@ -42,6 +42,7 @@
 
 - **Target Files & Scoped Classes**:
   - `path/to/file.ext`: Scoped fix inside `.target-selector` or conditional branch
+- **Config / Copy / Token Source**: [Reuse existing config/locale/token or document Brownfield/mandatory exception]
 - **Context Containment Iron Law**:
   - Fix is strictly confined to target context (e.g. `@media (max-width: 767px)` or `if (role === 'X')`).
   - Zero modification to global reset, body styling, or untyped core abstractions.

@@ -38,3 +38,7 @@ audit_rules:
         rule: "Zero Lingering Debugging Logs"
         check: "All console.log, dd(), var_dump(), and temporary print statements must be purged before completion."
         action: "FAIL"
+      - id: "HYG-03"
+        rule: "Zero Unjustified Hardcoding"
+        check: "Anti-hardcoding WARNs from `audit_diff_quality.py` (URLs/origins, fabricated default fallbacks, entity IDs/thresholds, CSS hex colors outside tokens, localized UI copy) must be externalized or justified with `pt-ignore: <reason>` for mandatory/legacy exceptions."
+        action: "WARN"

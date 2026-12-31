@@ -42,6 +42,13 @@ Before editing, inspect 2–3 sibling files in the same module to match the code
 - When upstream data (API fields, metafields, CMS entries) is absent, omit the element or render a verified empty state.
 - Never invent placeholder strings or synthetic fallback values unless explicitly required by a ticket AC.
 
+### E. Permitted Exceptions (Declare Before Suppressing)
+Only 2 exceptions justify keeping a hardcoded value in source code:
+1. **Mandatory / Platform-Forced**: Fixed vendor/protocol requirement or literal constant explicitly mandated by an AC.
+2. **Brownfield Legacy Parity**: Existing file already uses hardcoded values and refactoring it is out of scope for the current ticket.
+
+Document the exception in `02` (`Config / i18n / Token Sources`) and annotate flagged lines with `pt-ignore: <reason>` (never suppress silently).
+
 ---
 
 ## 4. Principle 3: Modern Web Standards (`modern-web-guidance`)
@@ -53,7 +60,7 @@ For new UI components and browser features, consult `modern-web-guidance` before
 ## 5. Pre-Completion Diff Audit Checklist
 
 Before marking code complete or entering Gate 2:
-1. Run `python3 scripts/security/audit_blast_radius.py <TASK_DIR> <REPO_DIR>` to confirm 0 undeclared files and 0 secret leaks.
+1. Run `pt.py check-local <TASK_ID>` (runs `audit_blast_radius.py` + `audit_diff_quality.py`, including anti-hardcoding `WARN` checks) to confirm 0 undeclared files, 0 secret leaks, and every anti-hardcoding `WARN` resolved or justified with `pt-ignore: <reason>`.
 2. Audit `git diff`:
    - [ ] New user-facing strings, business thresholds, and environment values are externalized per project conventions.
    - [ ] Styling uses existing design tokens/variables rather than arbitrary overrides.

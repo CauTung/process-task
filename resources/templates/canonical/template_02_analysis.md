@@ -14,6 +14,7 @@
   - [Figma tokens/breakpoints, Schema/API fields, or State preconditions].
 - **Cross-Task Collision Check** *(via `batch_search` only)*:
   - `path/to/file.ext`: [No collision | Touched in `TASK-X` — Gotcha: ...]
+- **Config / i18n / Token Sources** *(Anti-Hardcoding)*: [Locale/schema/env/CSS-token files to reuse (include them in Affected Files below) | Mandatory/Brownfield exception: <reason>]
 - **Affected Files / Components**:
   - `path/to/file1.ext` (Lines XX–YY): [Feature-scoped | Shared-Guarded] | Exact change summary.
 

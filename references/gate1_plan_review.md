@@ -32,7 +32,7 @@ If at any point during investigation, coding, or testing, a task triaged as `FAS
 
 ### 5-Point Deep Plan Audit Mandate (Subagent & Self-Audit)
 1. **Callers & Contract Check**: Inspect callers (`grep`, `view_file`) invoking the affected components/functions to confirm zero type errors, broken props, or layout collapses elsewhere.
-2. **Schema & Payload Verification**: Cross-reference models, database schemas, or sample API payloads to verify assumed data fields exist (anti-guessing).
+2. **Schema, Payload & Config-Source Verification**: Cross-reference models, database schemas, or sample API payloads to verify assumed data fields exist (anti-guessing), and confirm new copy/thresholds/URLs/design tokens map to real config/locale/schema/token files included in `02` Affected Files (or explicitly documented as mandatory/Brownfield exceptions).
 3. **Past Gotchas Cross-Check**: Inspect `tasks/CONSTRAINTS.md` and `tasks/*/02_*.md` to prevent regressing prior fixes.
 4. **Blast Radius Optimization**: Challenge whether the change can be achieved with a smaller diff or scoped helper without altering shared base templates.
 5. **Multi-Persona Criteria Audit (Anti-Happy-Path Gate)**: Verify `01` covers task-relevant BA, Adversarial QA, and End-User criteria. If only developer happy-path scenarios exist, return `NEEDS FIX: Superficial Acceptance Criteria` and specify missing edge cases.

@@ -611,6 +611,172 @@ class TestProcessTaskSkill(unittest.TestCase):
             self.assertNotIn("SQL_INTERPOLATION", rules)
             self.assertIn("MISSING_HTTP_TIMEOUT", rules)
 
+    def test_audit_diff_quality_anti_hardcoding_brownfield_and_untracked(self):
+        dq_script = str(SKILL_ROOT / "scripts" / "security" / "audit_diff_quality.py")
+        t1_script = str(SKILL_ROOT / "scripts" / "runners" / "verify_tier1.sh")
+        with tempfile.TemporaryDirectory(prefix="pt_test_ah_") as tmp:
+            repo = Path(tmp) / "store"
+            repo.mkdir()
+            subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "qa.test@example.com"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "QA Tester"], cwd=repo, check=True)
+
+            (repo / "locales").mkdir()
+            (repo / "locales" / "en.json").write_text('{"add": "Add"}\n', encoding="utf-8")
+            (repo / "package.json").write_text(json.dumps({"name": "store", "scripts": {}}), encoding="utf-8")
+
+            # Legacy CSS with >=5 hex colors and zero var(-- tokens)
+            (repo / "legacy.css").write_text(
+                ".a { color: #112233; }\n"
+                ".b { color: #223344; }\n"
+                ".c { color: #334455; }\n"
+                ".d { color: #445566; }\n"
+                ".e { color: #556677; }\n",
+                encoding="utf-8",
+            )
+            # Tokenized CSS using var(--
+            (repo / "tokenized.css").write_text(
+                ".card { color: var(--brand-ink); }\n",
+                encoding="utf-8",
+            )
+            # Existing template using i18n
+            (repo / "snippets").mkdir()
+            (repo / "snippets" / "existing.liquid").write_text(
+                "<p>{{ 'general.hello' | t }}</p>\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+
+            subprocess.run(["git", "checkout", "-b", "feat/ah"], cwd=repo, check=True, capture_output=True)
+            # Brownfield legacy CSS adds another hex color -> should NOT warn
+            (repo / "legacy.css").write_text(
+                (repo / "legacy.css").read_text(encoding="utf-8") + ".f { color: #667788; }\n",
+                encoding="utf-8",
+            )
+            # Tokenized CSS adds raw hex color -> SHOULD warn
+            (repo / "tokenized.css").write_text(
+                (repo / "tokenized.css").read_text(encoding="utf-8") + ".badge { color: #e63946; }\n",
+                encoding="utf-8",
+            )
+            # Existing i18n template adds raw copy + Liquid fabricated default
+            (repo / "snippets" / "existing.liquid").write_text(
+                "<p>{{ 'general.hello' | t }}</p>\n"
+                "<button>Add to Cart</button>\n"
+                "{{ section.settings.cta | default: 'Shop Now' }}\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-m", "feat: edits"], cwd=repo, check=True, capture_output=True)
+
+            # Untracked new Greenfield files (must be scanned with --include-worktree / default, NOT with --base --head alone)
+            (repo / "src").mkdir()
+            (repo / "src" / "new_feature.js").write_text(
+                'const api = "https://api.acme-shop.test/v1";\n'
+                'const label = product.metafields.custom.badge || "Best Seller";\n'
+                "const FREE_SHIPPING_THRESHOLD = 150;\n"
+                'const gid = "gid://shopify/Product/8472910384";\n'
+                'const sup = "https://vendor.acme-shop.test/ok"; // pt-ignore: mandatory\n'
+                'const svgNs = "http://www.w3.org/2000/svg";\n'
+                'const sch = "https://schema.org";\n'
+                'const ex = "https://example.com";\n'
+                "const m = opts.method || 'GET';\n"
+                "const c = el.cls || 'flex items-center';\n"
+                "const v = row.val ?? '';\n",
+                encoding="utf-8",
+            )
+            (repo / "src" / "new_widget.css").write_text(
+                ".new-w { color: #e63946; }\n"
+                ":root { --brand: #e63946; }\n"
+                ".ok-var { color: var(--brand, #e63946); }\n"
+                ".ok-bw { color: #000; background: #fff; }\n",
+                encoding="utf-8",
+            )
+            (repo / "src" / "tokens.css").write_text(
+                ".t { color: #123456; }\n",
+                encoding="utf-8",
+            )
+            (repo / "src" / "new_card.liquid").write_text(
+                "<button>Buy Now</button>\n",
+                encoding="utf-8",
+            )
+            (repo / "config").mkdir()
+            (repo / "config" / "constants.ts").write_text(
+                'export const API = "https://api.acme-shop.test/v1";\n'
+                "export const FREE_SHIPPING_THRESHOLD = 150;\n",
+                encoding="utf-8",
+            )
+
+            # A. Strict `base...head` (no --include-worktree) must NOT scan untracked files
+            r_pr = run_tool([sys.executable, dq_script, str(repo), "--base", "main", "--head", "HEAD", "--json"])
+            self.assertEqual(r_pr.returncode, 0, r_pr.stdout + r_pr.stderr)
+            pr_data = json.loads(r_pr.stdout)
+            pr_files = {f["file"] for f in pr_data["findings"]}
+            self.assertNotIn("src/new_feature.js", pr_files)
+            self.assertNotIn("src/new_widget.css", pr_files)
+            self.assertNotIn("legacy.css", pr_files)
+            self.assertIn("tokenized.css", pr_files)
+            self.assertIn("snippets/existing.liquid", pr_files)
+
+            # B. Local `--base main --include-worktree` catches ALL 5 anti-hardcoding rules as WARN
+            r_wt = run_tool([sys.executable, dq_script, str(repo), "--base", "main", "--include-worktree", "--json"])
+            self.assertEqual(r_wt.returncode, 0, r_wt.stdout + r_wt.stderr)
+            wt_data = json.loads(r_wt.stdout)
+            self.assertEqual(wt_data["verdict"], "PASS_WITH_WARNINGS")
+            self.assertEqual(wt_data["critical_count"], 0)
+            by_file_rule = {(f["file"], f["rule"]) for f in wt_data["findings"]}
+
+            # True positives
+            self.assertIn(("src/new_feature.js", "HARDCODED_URL_OR_ORIGIN"), by_file_rule)
+            self.assertIn(("src/new_feature.js", "FABRICATED_DEFAULT_FALLBACK"), by_file_rule)
+            self.assertIn(("src/new_feature.js", "HARDCODED_ENTITY_ID_OR_THRESHOLD"), by_file_rule)
+            self.assertIn(("snippets/existing.liquid", "FABRICATED_DEFAULT_FALLBACK"), by_file_rule)
+            self.assertIn(("snippets/existing.liquid", "HARDCODED_UI_COPY_WITH_I18N"), by_file_rule)
+            self.assertIn(("src/new_card.liquid", "HARDCODED_UI_COPY_WITH_I18N"), by_file_rule)
+            self.assertIn(("src/new_widget.css", "HARDCODED_DESIGN_TOKEN_COLOR"), by_file_rule)
+            self.assertIn(("tokenized.css", "HARDCODED_DESIGN_TOKEN_COLOR"), by_file_rule)
+
+            # False-positive & Brownfield exemptions
+            wt_files = {f["file"] for f in wt_data["findings"]}
+            self.assertNotIn("legacy.css", wt_files)
+            self.assertNotIn("src/tokens.css", wt_files)
+            self.assertNotIn("config/constants.ts", wt_files)
+
+            # Verify exact line counts in src/new_feature.js & src/new_widget.css (no exempt/suppressed lines)
+            nf_lines = {f["line"] for f in wt_data["findings"] if f["file"] == "src/new_feature.js"}
+            self.assertEqual(nf_lines, {1, 2, 3, 4})
+            nw_lines = {f["line"] for f in wt_data["findings"] if f["file"] == "src/new_widget.css"}
+            self.assertEqual(nw_lines, {1})
+
+            # C. Default mode (no --base) also picks up untracked files
+            r_def = run_tool([sys.executable, dq_script, str(repo), "--json"])
+            self.assertEqual(r_def.returncode, 0, r_def.stdout + r_def.stderr)
+            self.assertIn("src/new_feature.js", {f["file"] for f in json.loads(r_def.stdout)["findings"]})
+
+            # D. --strict exits 1 on WARN findings
+            r_strict = run_tool([sys.executable, dq_script, str(repo), "--base", "main", "--include-worktree", "--strict"])
+            self.assertNotEqual(r_strict.returncode, 0)
+
+            # E. verify_tier1.sh exits 0 and surfaces PASS_WITH_WARNINGS in Section 2 receipt
+            r_t1 = run_tool([resolve_bash(), t1_script, str(repo)])
+            self.assertEqual(r_t1.returncode, 0, r_t1.stdout + r_t1.stderr)
+            self.assertIn("PASS_WITH_WARNINGS", r_t1.stdout)
+
+        # F. Non-i18n repo with new template must NOT trigger HARDCODED_UI_COPY_WITH_I18N
+        with tempfile.TemporaryDirectory(prefix="pt_test_noi18n_") as tmp2:
+            repo2 = Path(tmp2) / "plain"
+            repo2.mkdir()
+            subprocess.run(["git", "init", "-b", "main"], cwd=repo2, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "qa.test@example.com"], cwd=repo2, check=True)
+            subprocess.run(["git", "config", "user.name", "QA Tester"], cwd=repo2, check=True)
+            (repo2 / "README.md").write_text("hi\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo2, check=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=repo2, check=True, capture_output=True)
+            (repo2 / "page.html").write_text("<button>Submit Form</button>\n", encoding="utf-8")
+            r_plain = run_tool([sys.executable, dq_script, str(repo2), "--json"])
+            self.assertEqual(r_plain.returncode, 0, r_plain.stdout + r_plain.stderr)
+            self.assertEqual(json.loads(r_plain.stdout)["findings"], [])
+
     def test_audit_performance_cli_bench_and_pt_commands(self):
         perf_script = str(SKILL_ROOT / "scripts" / "perf" / "audit_performance.py")
         vitals_js = str(SKILL_ROOT / "scripts" / "visual" / "audit_web_vitals.js")

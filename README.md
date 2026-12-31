@@ -186,7 +186,7 @@ process-task/
 │   │   └── audit_db_safety.py            # Kiểm tra lock migration zero-downtime + EXPLAIN ANALYZE read-only + DB pool/locks
 │   ├── security/
 │   │   ├── audit_blast_radius.py         # Kiểm tra rò rỉ secret & file sửa ngoài phạm vi 02
-│   │   └── audit_diff_quality.py         # Quét rủi ro diff (+ lines): SQLi, shell injection, N+1, thiếu timeout, nuốt lỗi
+│   │   └── audit_diff_quality.py         # Quét rủi ro diff (+ lines) & anti-hardcoding (WARN): SQLi, shell, N+1, URLs/fallbacks/IDs/hex/i18n
 │   ├── network/
 │   │   ├── audit_api_contract.py         # Kiểm tra REST/GraphQL contract, breaking-change diff, auth guard & burst p95/p99
 │   │   └── probe_remote_receipt.py       # Gatekeeper chờ remote preview/CDN nhận asset mới (max 30s)

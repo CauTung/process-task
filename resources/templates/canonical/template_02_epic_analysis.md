@@ -42,6 +42,7 @@ flowchart TD
 ## 4. Cross-Repo Contracts, Shared Schemas & State Machine
 - **Target Interfaces / Contracts**:
   - Shared DTO / API response format connecting sub-tasks across repos.
+- **Shared Config, i18n & Design-Token Sources**: [Central env/schema/locale/token ownership across sub-tasks]
 - **Entity State Machine (if applicable)**:
   - Diagram / State list (Draft -> Active -> Suspended -> Closed, with zero dead-ends).
 

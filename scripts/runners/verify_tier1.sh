@@ -299,19 +299,27 @@ if [ -f "pubspec.yaml" ]; then
     LINT_TIME="$(( $(date +%s) - T_START ))s"
 fi
 
-# 6. Senior Diff Risk Scanner (SQL/Shell injection, N+1, missing timeouts, swallowed errors)
+# 6. Senior Diff Risk Scanner (SQL/Shell injection, N+1, missing timeouts, swallowed errors, anti-hardcoding)
 DIFF_STATUS="SKIPPED"
 if [ -f "$DIFF_QUALITY" ]; then
     DQ_ARGS=("$TARGET_DIR")
     if [ -e ".git" ] && [ -n "$BASE_REF" ] && git rev-parse --verify --quiet "$BASE_REF^{commit}" >/dev/null 2>&1; then
         DQ_ARGS+=(--base "$BASE_REF" --include-worktree)
     fi
-    if "$PYTHON_BIN" "$DIFF_QUALITY" "${DQ_ARGS[@]}"; then
-        DIFF_STATUS="PASS"
+    DQ_LOG="$(mktemp)"
+    if "$PYTHON_BIN" "$DIFF_QUALITY" "${DQ_ARGS[@]}" >"$DQ_LOG" 2>&1; then
+        cat "$DQ_LOG"
+        if grep -q "PASS_WITH_WARNINGS" "$DQ_LOG"; then
+            DIFF_STATUS="PASS_WITH_WARNINGS (review WARNs above)"
+        else
+            DIFF_STATUS="PASS"
+        fi
     else
+        cat "$DQ_LOG"
         DIFF_STATUS="FAILED"
         ALL_PASS=false
     fi
+    rm -f "$DQ_LOG"
 fi
 
 # 7. Read-only Docker Stack Health (when compose file exists)

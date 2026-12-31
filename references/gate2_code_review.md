@@ -42,7 +42,7 @@ Triggered once code implementation is complete on `<TASK_ID>`:
 5. Verify 100% delivery of every criterion in `01_requirement.md`.
 6. **Regression Audit on Delta Fixes (Round 2+)**: Confirm patches do not regress previously passing ACs.
 7. **Intermediate State Transition Verification**: Confirm option/swatch clicks, dropdown toggles, and multi-step transitions handle intermediate states cleanly without throwing exceptions.
-8. **Contextual Siblings, Side-Effects & Convention Mirroring** (per [`references/code_hygiene_conventions.md`](code_hygiene_conventions.md)): Confirm DOM/state updates do not corrupt adjacent sibling nodes or leak unescaped tags, and confirm zero hardcoded copy/thresholds/magic numbers, zero fabricated default fallbacks, and 100% adherence to the surrounding module's native dialect and naming conventions.
+8. **Contextual Siblings, Side-Effects & Convention Mirroring** (per [`references/code_hygiene_conventions.md`](code_hygiene_conventions.md)): Confirm DOM/state updates do not corrupt adjacent sibling nodes or leak unescaped tags; confirm every anti-hardcoding `WARN` emitted by `audit_diff_quality.py` in `pt.py check-local` is either resolved or explicitly justified (never ignored silently); and confirm zero fabricated default fallbacks and 100% adherence to the surrounding module's native dialect and naming conventions.
 
 ### Finding & Sign-Off Protocol
 1. **Severity Tiers**:
